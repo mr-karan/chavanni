@@ -405,11 +405,15 @@ describe("InboxReviewTab", () => {
     expect(screen.getByText(sampleFy)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", true);
 
-    // Click "Untick all changed rows"
+    // Click "Untick all changed rows" -> stale warning banner clears & badge shows Skipped (changed)
     fireEvent.click(screen.getByRole("button", { name: "Untick all changed rows" }));
     await waitFor(() => {
       expect(previewBodies[previewBodies.length - 1]?.excluded_indices).toEqual([1]);
     });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Untick all changed rows" })).toBeNull();
+    });
+    expect(screen.getByText("Skipped (changed)")).toBeTruthy();
 
     // Click Refresh preview -> preserves excluded_indices: [1]
     fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));

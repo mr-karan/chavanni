@@ -28,7 +28,6 @@ from chavanni.core.ingest.pipeline.undo import (
 )
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
-    ACQUISITION_EVENTS,
     EPF_EMPLOYEE_KEY,
     EPF_EMPLOYER_KEY,
     EPF_TAXABLE_CORPUS_KEY,
@@ -40,12 +39,14 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.isin_history import (
     canonical_instrument_id,
     clean_isin,
+    instrument_group_ids,
     resolve_isin_row,
     stored_instrument_row_by_isin,
     valid_isin_format,
 )
 from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.mutations import (
+    ACQUIRED_ON_EVENT_TYPES,
     ALLOWED_EDIT_EVENT_TYPES,
     ShortfallRequiredError,
     _append_user_reversal,
@@ -58,7 +59,7 @@ from chavanni.core.ledger.mutations import (
     parse_event_decimal,
     unmatched_units_by_key,
 )
-from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, plain_units
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, CUSTOM_VALUE_ORDER_KEY, plain_units
 from chavanni.core.ledger.user_actions import (
     action_checksum,
     commits_so_far,
@@ -1053,7 +1054,7 @@ def _row_snapshot_values(row: sqlite3.Row) -> dict[str, Any]:
     detail = _detail_dict(row["detail"])
     ev_type = str(row["event_type"])
     facts = _stored_facts(row, detail)
-    acq_on = detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUISITION_EVENTS else None
+    acq_on = detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
     return {
         "event_type": ev_type,
         "trade_date": str(row["trade_date"]),
@@ -2068,10 +2069,13 @@ def _undo_transaction_change_set(
                 f"Source import #{fid_int} was reversed or re-read after this batch was approved."
             )
 
-    # Pre-check 3: Conservative dependency blocking on touched instruments.
-    touched = {int(x) for x in (applied_result.get("touched_instrument_ids") or [])}
+    # Pre-check 3: Conservative dependency blocking on touched instruments (expanded across linked ISINs).
+    base_touched = {int(x) for x in (applied_result.get("touched_instrument_ids") or [])}
     for rec in (*edited, *deleted):
-        touched.add(int(rec["instrument_id"]))
+        base_touched.add(int(rec["instrument_id"]))
+    touched: set[int] = set()
+    for iid in base_touched:
+        touched.update(instrument_group_ids(conn, iid))
     after_commit_at_apply = int(applied_result.get("after_commit_at_apply") or 0)
     max_action_seq = int(applied_result.get("max_action_seq") or max(action_seqs))
 
@@ -2127,6 +2131,17 @@ def _undo_transaction_change_set(
     affected_days: set[tuple[int, str]] = set()
     restored_orig_for_new_id: dict[int, int] = {}
 
+    is_custom_by_inst: dict[int, bool] = {}
+
+    def _is_custom_inst(iid: int) -> bool:
+        cached = is_custom_by_inst.get(iid)
+        if cached is not None:
+            return cached
+        irow = conn.execute("SELECT kind FROM instruments WHERE id = ?", (iid,)).fetchone()
+        res = bool(irow is not None and str(irow["kind"] or "").lower() == "custom")
+        is_custom_by_inst[iid] = res
+        return res
+
     for rec in edited:
         orig_id = int(rec["orig_id"])
         new_id = int(rec["new_id"])
@@ -2136,11 +2151,14 @@ def _undo_transaction_change_set(
         _append_user_reversal(
             conn, new_row, now=now, reason="change_set_undone", user_deleted=False, user_edited=False
         )
+        restored_detail = _detail_dict(orig_row["detail"])
+        if _is_custom_inst(int(orig_row["instrument_id"])):
+            restored_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, orig_id)
         restored_id = _insert_row_copy(
             conn,
             orig_row,
             related_event_id=orig_row["related_event_id"],
-            detail=_detail_dict(orig_row["detail"]),
+            detail=restored_detail,
         )
         restored_orig_for_new_id[restored_id] = orig_id
         affected_days.add((int(orig_row["instrument_id"]), str(orig_row["trade_date"])))
@@ -2151,11 +2169,14 @@ def _undo_transaction_change_set(
         orig_id = int(rec["orig_id"])
         orig_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (orig_id,)).fetchone()
         assert orig_row is not None
+        restored_detail = _detail_dict(orig_row["detail"])
+        if _is_custom_inst(int(orig_row["instrument_id"])):
+            restored_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, orig_id)
         restored_id = _insert_row_copy(
             conn,
             orig_row,
             related_event_id=orig_row["related_event_id"],
-            detail=_detail_dict(orig_row["detail"]),
+            detail=restored_detail,
         )
         restored_orig_for_new_id[restored_id] = orig_id
         affected_days.add((int(orig_row["instrument_id"]), str(orig_row["trade_date"])))
@@ -2177,10 +2198,21 @@ def _undo_transaction_change_set(
             """,
             (inst_id, tdate),
         ).fetchall()
-        desired = sorted(
-            active_day_rows,
-            key=lambda r: restored_orig_for_new_id.get(int(r["id"]), int(r["id"])),
-        )
+        is_custom = _is_custom_inst(inst_id)
+
+        def _day_sort_key(r: sqlite3.Row, *, custom_flag: bool = is_custom) -> tuple[int, int]:
+            eff_orig = restored_orig_for_new_id.get(int(r["id"]), int(r["id"]))
+            if custom_flag:
+                det = _detail_dict(r["detail"])
+                raw_order = det.get(CUSTOM_VALUE_ORDER_KEY)
+                if raw_order is not None:
+                    try:
+                        return (int(raw_order), eff_orig)
+                    except (TypeError, ValueError):
+                        pass
+            return (eff_orig, eff_orig)
+
+        desired = sorted(active_day_rows, key=_day_sort_key)
         cur_ids = [int(r["id"]) for r in active_day_rows]
         des_ids = [int(r["id"]) for r in desired]
         if cur_ids != des_ids:
@@ -2197,11 +2229,15 @@ def _undo_transaction_change_set(
                     user_deleted=False,
                     user_edited=False,
                 )
+                re_detail = _detail_dict(r["detail"])
+                if is_custom:
+                    eff_orig = restored_orig_for_new_id.get(int(r["id"]), int(r["id"]))
+                    re_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, eff_orig)
                 _insert_row_copy(
                     conn,
                     r,
                     related_event_id=r["related_event_id"],
-                    detail=_detail_dict(r["detail"]),
+                    detail=re_detail,
                 )
 
     # Verify undoing does not create new unmatched disposals (e.g. a later sale depending on added units).

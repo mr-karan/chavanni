@@ -22,7 +22,13 @@ from chavanni.core.ingest.pipeline.commit import commit_import
 from chavanni.core.ingest.pipeline.preview import preview_import, preview_statement
 from chavanni.core.ingest.pipeline.reread import reread_import_preview
 from chavanni.core.ingest.pipeline.undo import reverse_import
-from chavanni.core.ledger.mutations import delete_events, edit_event, insert_manual_event
+from chavanni.core.ledger.engine import latest_price, load_ledger
+from chavanni.core.ledger.mutations import (
+    delete_events,
+    edit_event,
+    insert_manual_event,
+    remove_instrument_events,
+)
 from chavanni.core.ledger.user_actions import saved_sets_off
 from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.nps import record_nps_charge, record_nps_contribution, record_nps_scheme_change
@@ -1126,5 +1132,573 @@ def test_stale_rows_shortfall_consent_and_undo_safety_invariants(tmp_path: Path)
         assert exc_info.value.code == "undo_blocked"
         assert "reversed or re-read" in str(exc_info.value)
         assert get_review_item(conn, item2_id)["state"] == "applied"
+    finally:
+        conn.close()
+
+
+def test_same_day_custom_valuation_ordering_preserved_on_batch_undo(tmp_path: Path) -> None:
+    cfg = _setup_world(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        _, _, ai_tok = create_mcp_token(conn, "Custom Bot", preset="ai_agent")
+        with write_tx(conn):
+            acc_c, inst_c = _seed_account_and_instrument(
+                conn,
+                owner_pan="ABCDE1234F",
+                institution="Vault",
+                external_id="PLOT-ORDER",
+                acc_kind="custom",
+                inst_name="Plot Order Test",
+                inst_kind="custom",
+            )
+            insert_manual_event(
+                conn,
+                account_id=acc_c,
+                instrument_id=inst_c,
+                event_type="BUY",
+                trade_date=date(2023, 5, 1),
+                quantity=Decimal("1"),
+                price=Decimal("500000"),
+                amount=Decimal("500000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            v1_id = insert_manual_event(
+                conn,
+                account_id=acc_c,
+                instrument_id=inst_c,
+                event_type="VALUATION",
+                trade_date=date(2024, 6, 1),
+                quantity=Decimal("1"),
+                price=Decimal("600000"),
+                amount=Decimal("600000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            v2_id = insert_manual_event(
+                conn,
+                account_id=acc_c,
+                instrument_id=inst_c,
+                event_type="VALUATION",
+                trade_date=date(2024, 6, 1),
+                quantity=Decimal("1"),
+                price=Decimal("700000"),
+                amount=Decimal("700000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+        # Manually edit v2 -> now carries custom_value_order = v2_id with value 720000.
+        edit_event(conn, v2_id, amount="720000")
+        px0 = latest_price(load_ledger(conn), inst_c, max_step_back_days=None, account_id=acc_c)
+        assert px0 is not None and px0.price == Decimal("720000")
+    finally:
+        conn.close()
+
+    # Batch edit v1 -> 650000, approve, then undo: v2's 720000 must still win!
+    app1 = build_standalone_http_app(cfg, create_mcp_server(cfg))
+    with TestClient(app1) as client:
+        is_err, events = _rpc_result(_mcp_rpc(client, ai_tok, "list_events", {"limit": 50}))
+        assert not is_err
+        v1_ev = next(e for e in events if e["id"] == v1_id)
+        is_err, _ = _rpc_result(
+            _mcp_rpc(
+                client,
+                ai_tok,
+                "propose_transaction_changes",
+                {
+                    "changes": [
+                        {
+                            "op": "transaction_edit",
+                            "event_id": v1_id,
+                            "expected": _expected_from_list_event(v1_ev),
+                            "changes": {"amount": "650000"},
+                        }
+                    ]
+                },
+            )
+        )
+        assert not is_err
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        item1_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        p1 = preview_review_item(conn, cfg, item1_id)
+        approve_review_item(conn, cfg, item1_id, preview_revision=p1["preview_revision"])
+        px_applied = latest_price(load_ledger(conn), inst_c, max_step_back_days=None, account_id=acc_c)
+        assert px_applied is not None and px_applied.price == Decimal("720000")
+
+        undo_review_item(conn, item1_id)
+        px_undone = latest_price(load_ledger(conn), inst_c, max_step_back_days=None, account_id=acc_c)
+        assert px_undone is not None and px_undone.price == Decimal("720000")
+    finally:
+        conn.close()
+
+    # Now batch delete restored v1, approve, then undo: v2's 720000 must STILL win!
+    app2 = build_standalone_http_app(cfg, create_mcp_server(cfg))
+    with TestClient(app2) as client:
+        is_err, events = _rpc_result(_mcp_rpc(client, ai_tok, "list_events", {"limit": 50}))
+        assert not is_err
+        v1_restored = next(e for e in events if e["event_type"] == "VALUATION" and e["exact_amount"] == "600000")
+        is_err, _ = _rpc_result(
+            _mcp_rpc(
+                client,
+                ai_tok,
+                "propose_transaction_changes",
+                {
+                    "changes": [
+                        {
+                            "op": "transaction_delete",
+                            "event_id": v1_restored["id"],
+                            "expected": _expected_from_list_event(v1_restored),
+                        }
+                    ]
+                },
+            )
+        )
+        assert not is_err
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        item2_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        p2 = preview_review_item(conn, cfg, item2_id)
+        approve_review_item(conn, cfg, item2_id, preview_revision=p2["preview_revision"])
+        undo_review_item(conn, item2_id)
+        px_after_del_undo = latest_price(
+            load_ledger(conn), inst_c, max_step_back_days=None, account_id=acc_c
+        )
+        assert px_after_del_undo is not None and px_after_del_undo.price == Decimal("720000")
+    finally:
+        conn.close()
+
+
+def test_batch_undo_blocked_by_later_user_action_import_and_linked_isin(tmp_path: Path) -> None:
+    cfg = _setup_world(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        _, _, ai_tok = create_mcp_token(conn, "Dep Bot", preset="ai_agent")
+        with write_tx(conn):
+            acc1, inst_a = _seed_account_and_instrument(
+                conn,
+                owner_pan="ABCDE1234F",
+                institution="Zerodha",
+                external_id="ZRD-DEP",
+                acc_kind="broker",
+                inst_name="Stock A",
+                inst_kind="equity",
+                isin="INE001A01001",
+            )
+            ev_a = insert_manual_event(
+                conn,
+                account_id=acc1,
+                instrument_id=inst_a,
+                event_type="BUY",
+                trade_date=date(2024, 4, 10),
+                quantity=Decimal("10"),
+                price=Decimal("100"),
+                amount=Decimal("1000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            acc2, inst_b = _seed_account_and_instrument(
+                conn,
+                owner_pan="ABCDE1234F",
+                institution="Zerodha",
+                external_id="ZRD-DEP2",
+                acc_kind="broker",
+                inst_name="Stock B",
+                inst_kind="equity",
+                isin="INE002A01018",
+            )
+            ev_b = insert_manual_event(
+                conn,
+                account_id=acc2,
+                instrument_id=inst_b,
+                event_type="BUY",
+                trade_date=date(2024, 4, 10),
+                quantity=Decimal("10"),
+                price=Decimal("200"),
+                amount=Decimal("2000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            # Linked ISIN pair: inst_old -> inst_new
+            acc3, inst_old = _seed_account_and_instrument(
+                conn,
+                owner_pan="ABCDE1234F",
+                institution="Zerodha",
+                external_id="ZRD-LINK",
+                acc_kind="broker",
+                inst_name="Old Co",
+                inst_kind="equity",
+                isin="INE003A01001",
+            )
+            cur_new = conn.execute(
+                "INSERT INTO instruments (isin, name, kind, metadata) VALUES (?, ?, 'equity', '{}')",
+                ("INE003A01002", "New Co"),
+            )
+            inst_new = int(cur_new.lastrowid)
+            conn.execute(
+                "INSERT INTO instrument_links "
+                "(old_instrument_id, new_instrument_id, old_isin, new_isin, changed_on, source, created_at) "
+                "VALUES (?, ?, 'INE003A01001', 'INE003A01002', '2024-05-01', 'user', '2026-01-01T00:00:00+00:00')",
+                (inst_old, inst_new),
+            )
+            ev_old = insert_manual_event(
+                conn,
+                account_id=acc3,
+                instrument_id=inst_old,
+                event_type="BUY",
+                trade_date=date(2024, 4, 10),
+                quantity=Decimal("5"),
+                price=Decimal("300"),
+                amount=Decimal("1500"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            insert_manual_event(
+                conn,
+                account_id=acc3,
+                instrument_id=inst_new,
+                event_type="BUY",
+                trade_date=date(2024, 5, 10),
+                quantity=Decimal("5"),
+                price=Decimal("320"),
+                amount=Decimal("1600"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+    finally:
+        conn.close()
+
+    app = build_standalone_http_app(cfg, create_mcp_server(cfg))
+    with TestClient(app) as client:
+        is_err, events = _rpc_result(_mcp_rpc(client, ai_tok, "list_events", {"limit": 50}))
+        assert not is_err
+        by_id = {e["id"]: e for e in events}
+        for target_id, fee_val in ((ev_a, "10"), (ev_b, "10"), (ev_old, "10")):
+            is_err, _ = _rpc_result(
+                _mcp_rpc(
+                    client,
+                    ai_tok,
+                    "propose_transaction_changes",
+                    {
+                        "changes": [
+                            {
+                                "op": "transaction_edit",
+                                "event_id": target_id,
+                                "expected": _expected_from_list_event(by_id[target_id]),
+                                "changes": {"fees": fee_val},
+                            }
+                        ]
+                    },
+                )
+            )
+            assert not is_err
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        items = list_review_items(conn, state="pending")["items"]
+        # Items are newest-first: ev_old, ev_b, ev_a
+        item_old, item_b, item_a = items[0]["id"], items[1]["id"], items[2]["id"]
+        for iid in (item_a, item_b, item_old):
+            p = preview_review_item(conn, cfg, iid)
+            approve_review_item(conn, cfg, iid, preview_revision=p["preview_revision"])
+
+        # (a) Later manual user_action on inst_a blocks undo of item_a
+        with write_tx(conn):
+            insert_manual_event(
+                conn,
+                account_id=acc1,
+                instrument_id=inst_a,
+                event_type="BUY",
+                trade_date=date(2024, 6, 1),
+                quantity=Decimal("1"),
+                price=Decimal("110"),
+                amount=Decimal("110"),
+                fees=Decimal("0"),
+                now="2026-01-02T00:00:00+00:00",
+            )
+        with pytest.raises(ReviewConflictError) as exc_a:
+            undo_review_item(conn, item_a)
+        assert exc_a.value.code == "undo_blocked"
+
+        # (b) Later import_commit touching inst_b blocks undo of item_b
+        stmt_b = {
+            "format": "statement-v1",
+            "events": [
+                {
+                    "account": "ZRD-DEP2",
+                    "pan": "ABCDE1234F",
+                    "institution": "Zerodha",
+                    "kind": "equity",
+                    "isin": "INE002A01018",
+                    "name": "Stock B",
+                    "event_type": "BUY",
+                    "trade_date": "2024-06-15",
+                    "quantity": "2",
+                    "price": "210.00",
+                    "amount": "420.00",
+                    "fees": "0.00",
+                }
+            ],
+        }
+        raw_b = json.dumps(stmt_b).encode("utf-8")
+        sha_b = hashlib.sha256(raw_b).hexdigest()
+        cfg.ensure_dirs()
+        (cfg.imports_dir / sha_b).write_bytes(raw_b)
+        prev_b = preview_statement(conn, parse_standard_statement_dict(stmt_b), sha_b, "b.statement-v1.json")
+        commit_import(conn, cfg, prev_b, raw_b)
+        with pytest.raises(ReviewConflictError) as exc_b:
+            undo_review_item(conn, item_b)
+        assert exc_b.value.code == "undo_blocked"
+
+        # (c) Later remove_instrument_events on linked successor inst_new blocks undo of item_old!
+        remove_instrument_events(conn, inst_new, ignore_future_imports=False)
+        with pytest.raises(ReviewConflictError) as exc_old:
+            undo_review_item(conn, item_old)
+        assert exc_old.value.code == "undo_blocked"
+    finally:
+        conn.close()
+
+
+def test_reread_no_false_lost_deletion_after_batch_undo_and_manual_edit(tmp_path: Path) -> None:
+    cfg = _setup_world(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        _, _, ai_tok = create_mcp_token(conn, "Reread Bot", preset="ai_agent")
+        stmt = {
+            "format": "statement-v1",
+            "events": [
+                {
+                    "account": "ZRD-RR",
+                    "pan": "ABCDE1234F",
+                    "institution": "Zerodha",
+                    "kind": "equity",
+                    "isin": "INE002A01018",
+                    "name": "Reliance Industries",
+                    "event_type": "BUY",
+                    "trade_date": "2024-04-10",
+                    "quantity": "10",
+                    "price": "2500.00",
+                    "amount": "25000.00",
+                    "fees": "0.00",
+                }
+            ],
+        }
+        raw = json.dumps(stmt).encode("utf-8")
+        sha = hashlib.sha256(raw).hexdigest()
+        cfg.ensure_dirs()
+        (cfg.imports_dir / sha).write_bytes(raw)
+        prev = preview_statement(conn, parse_standard_statement_dict(stmt), sha, "rr.statement-v1.json")
+        fid = commit_import(conn, cfg, prev, raw).import_file_id
+    finally:
+        conn.close()
+
+    # Batch delete -> approve -> batch undo -> manual edit of restored row -> reread_import_preview
+    app = build_standalone_http_app(cfg, create_mcp_server(cfg))
+    with TestClient(app) as client:
+        is_err, events = _rpc_result(_mcp_rpc(client, ai_tok, "list_events", {"limit": 10}))
+        assert not is_err
+        ev = events[0]
+        is_err, _ = _rpc_result(
+            _mcp_rpc(
+                client,
+                ai_tok,
+                "propose_transaction_changes",
+                {
+                    "changes": [
+                        {
+                            "op": "transaction_delete",
+                            "event_id": ev["id"],
+                            "expected": _expected_from_list_event(ev),
+                        }
+                    ]
+                },
+            )
+        )
+        assert not is_err
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        p = preview_review_item(conn, cfg, item_id)
+        approve_review_item(conn, cfg, item_id, preview_revision=p["preview_revision"])
+        undo_review_item(conn, item_id)
+
+        restored_row = conn.execute(
+            """
+            SELECT id FROM ledger_events le
+            WHERE event_type = 'BUY'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            """
+        ).fetchone()
+        assert restored_row is not None
+        edit_event(conn, int(restored_row["id"]), fees="18.00")
+
+        rr_ctx = reread_import_preview(conn, cfg, fid)[2]
+        assert rr_ctx is not None
+        # Only the manual edit warning may appear — ZERO false lost-deletion warnings!
+        assert [le.kind for le in rr_ctx.lost_edits] == ["edit"], rr_ctx.lost_edits
+    finally:
+        conn.close()
+
+
+def test_nested_choices_allowlist_mixed_stale_untick_and_nps_pran_masking(tmp_path: Path) -> None:
+    cfg = _setup_world(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    raw_pran = "110022003344"
+    try:
+        _, _, ai_tok = create_mcp_token(conn, "Edge Bot", preset="ai_agent")
+        with write_tx(conn):
+            acc_eq, inst_eq = _seed_account_and_instrument(
+                conn,
+                owner_pan="ABCDE1234F",
+                institution="Zerodha",
+                external_id="ZRD-EDGE",
+                acc_kind="broker",
+                inst_name="Infosys",
+                inst_kind="equity",
+                isin="INE009A01021",
+            )
+            ev1 = insert_manual_event(
+                conn,
+                account_id=acc_eq,
+                instrument_id=inst_eq,
+                event_type="BUY",
+                trade_date=date(2024, 4, 10),
+                quantity=Decimal("10"),
+                price=Decimal("1500"),
+                amount=Decimal("15000"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+            ev2 = insert_manual_event(
+                conn,
+                account_id=acc_eq,
+                instrument_id=inst_eq,
+                event_type="BUY",
+                trade_date=date(2024, 4, 15),
+                quantity=Decimal("5"),
+                price=Decimal("1520"),
+                amount=Decimal("7600"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00+00:00",
+            )
+        record_nps_contribution(
+            conn,
+            pan="ABCDE1234F",
+            pran=raw_pran,
+            tier="Tier I",
+            scheme_code="SM001001",
+            pension_fund_manager="SBI Pension Funds",
+            asset_class="E",
+            name="SBI NPS E Tier I",
+            trade_date=date(2024, 4, 20),
+            quantity=Decimal("50"),
+            price=Decimal("40"),
+            amount=Decimal("2000"),
+            fees=Decimal("0"),
+            employee_amount="2000",
+            employer_amount=None,
+            voluntary_amount=None,
+            now="2026-01-01T00:00:00+00:00",
+        )
+    finally:
+        conn.close()
+
+    app = build_standalone_http_app(cfg, create_mcp_server(cfg))
+    with TestClient(app) as client:
+        # 1) list_events masks raw PRAN on NPS rows
+        is_err, events = _rpc_result(_mcp_rpc(client, ai_tok, "list_events", {"limit": 50}))
+        assert not is_err
+        assert raw_pran not in json.dumps(events)
+        by_id = {e["id"]: e for e in events}
+
+        # 2) propose_corporate_action rejects transaction_edit inside nested choices[0].operations
+        is_err_nested, msg_nested = _rpc_result(
+            _mcp_rpc(
+                client,
+                ai_tok,
+                "propose_corporate_action",
+                {
+                    "operations": [
+                        {
+                            "op": "corporate_action",
+                            "action_kind": "SPLIT",
+                            "isin": "INE009A01021",
+                            "ex_date": "2024-07-01",
+                            "ratio_num": "2",
+                            "ratio_den": "1",
+                        }
+                    ],
+                    "choices": [
+                        {
+                            "label": "Sneaky choice",
+                            "operations": [
+                                {
+                                    "op": "transaction_edit",
+                                    "event_id": ev1,
+                                    "expected": _expected_from_list_event(by_id[ev1]),
+                                    "changes": {"fees": "5"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        )
+        assert is_err_nested and "not allowed" in msg_nested
+
+        # 3) Mixed batch with one stale row (ev1 has wrong expected fees) -> unticking stale lets ev2 apply!
+        stale_expected = {**_expected_from_list_event(by_id[ev1]), "fees": "999"}
+        is_err, _ = _rpc_result(
+            _mcp_rpc(
+                client,
+                ai_tok,
+                "propose_transaction_changes",
+                {
+                    "changes": [
+                        {
+                            "op": "transaction_edit",
+                            "event_id": ev1,
+                            "expected": stale_expected,
+                            "changes": {"fees": "11"},
+                        },
+                        {
+                            "op": "transaction_edit",
+                            "event_id": ev2,
+                            "expected": _expected_from_list_event(by_id[ev2]),
+                            "changes": {"fees": "22"},
+                        },
+                    ]
+                },
+            )
+        )
+        assert not is_err
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        p1 = preview_review_item(conn, cfg, item_id)
+        assert p1["change_set_preview"]["can_apply"] is False
+        assert p1["change_set_preview"]["stale_count"] == 1
+        assert p1["change_set_preview"]["operations"][0]["status"] == "stale"
+
+        # Untick index 0 (stale) -> index 1 applies cleanly!
+        p2 = preview_review_item(conn, cfg, item_id, owner_choices={"excluded_indices": [0]})
+        assert p2["change_set_preview"]["can_apply"] is True
+        approved = approve_review_item(
+            conn,
+            cfg,
+            item_id,
+            preview_revision=p2["preview_revision"],
+            owner_choices=p2["owner_choices"],
+        )
+        assert approved["state"] == "applied"
+        assert approved["applied_result"]["edited_count"] == 1
+        assert approved["applied_result"]["skipped_count"] == 1
     finally:
         conn.close()

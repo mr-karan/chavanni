@@ -474,8 +474,21 @@ def _deletions_at_risk(
         if int(row["instrument_id"]) not in risky:
             continue
         origin = row["origin"]
-        if origin is not None and str(origin) in active_origins:
-            continue
+        if origin is not None:
+            if str(origin) in active_origins:
+                continue
+            # If a later non-reversal row with the same origin exists, this deletion was undone
+            # (e.g. batch delete -> batch undo -> later manual edit of the restored copy).
+            later_same_origin = conn.execute(
+                """
+                SELECT 1 FROM ledger_events
+                WHERE origin = ? AND event_type != 'REVERSAL' AND id > ?
+                LIMIT 1
+                """,
+                (str(origin), int(row["id"])),
+            ).fetchone()
+            if later_same_origin is not None:
+                continue
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )

@@ -24,7 +24,13 @@ type ReviewItemDetailDto = components["schemas"]["ReviewItemDetailDto"];
 type ReviewPreviewResponse = components["schemas"]["ReviewPreviewResponse"];
 type ReviewChangeSetOpEffectDto = components["schemas"]["ReviewChangeSetOpEffectDto"];
 
-function opStatusBadge(status: string): { label: string; cls: string } {
+function opStatusBadge(status: string, excluded = false): { label: string; cls: string } {
+  if (status === "stale" && excluded) {
+    return {
+      label: "Skipped (changed)",
+      cls: "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]",
+    };
+  }
   if (status === "ready") {
     return {
       label: "Ready",
@@ -177,6 +183,7 @@ export const InboxReviewTab: React.FC<{
     } finally {
       if (detailReqSeqRef.current === reqId) {
         setBusyAction(null);
+        setLoadingDetail(false);
       }
     }
   };
@@ -296,6 +303,9 @@ export const InboxReviewTab: React.FC<{
     ? (ownerChoices.excluded_indices as number[])
     : [];
   const excludedSet = new Set(excludedIndices);
+  const selectedStaleCount = csOps.filter(
+    (o) => o.status === "stale" && !excludedSet.has(o.index)
+  ).length;
 
   const toggleOpIndex = (op: ReviewChangeSetOpEffectDto) => {
     if (!detail || detail.state !== "pending") return;
@@ -361,6 +371,7 @@ export const InboxReviewTab: React.FC<{
   const canApprove =
     detail?.state === "pending" &&
     preview !== null &&
+    !loadingDetail &&
     !staleMessage &&
     busyAction === null &&
     (detail.kind === "statement" ? !missingPan : Boolean(csPrev?.can_apply));
@@ -849,11 +860,11 @@ export const InboxReviewTab: React.FC<{
                     {/* Transaction change-set sections (Proposed edits & Proposed deletions) */}
                     {isTxnChangeSet ? (
                       <div className="space-y-4">
-                        {(csPrev.stale_count ?? 0) > 0 && (
+                        {selectedStaleCount > 0 && (
                           <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px]">
                             <span>
-                              {csPrev.stale_count} transaction
-                              {csPrev.stale_count === 1 ? "" : "s"} changed since proposed.
+                              {selectedStaleCount} selected transaction
+                              {selectedStaleCount === 1 ? "" : "s"} changed since proposed.
                             </span>
                             <button
                               type="button"
@@ -873,8 +884,8 @@ export const InboxReviewTab: React.FC<{
                             </h3>
                             <ul className="space-y-2">
                               {editOps.map((op) => {
-                                const badge = opStatusBadge(op.status);
                                 const checked = !excludedSet.has(op.index);
+                                const badge = opStatusBadge(op.status, !checked);
                                 return (
                                   <li
                                     key={op.index}
@@ -972,8 +983,8 @@ export const InboxReviewTab: React.FC<{
                             </h3>
                             <ul className="space-y-2">
                               {deleteOps.map((op) => {
-                                const badge = opStatusBadge(op.status);
                                 const checked = !excludedSet.has(op.index);
+                                const badge = opStatusBadge(op.status, !checked);
                                 const cur = op.current_values as Record<string, unknown> | null;
                                 return (
                                   <li
