@@ -192,7 +192,7 @@ def main(argv: list[str] | None = None) -> None:
     p_mcp.add_argument(
         "--read-only",
         action="store_true",
-        help="Restrict local stdio MCP to read-only tools (disables submit_statement and propose_corporate_action)",
+        help="Restrict local stdio MCP to read-only tools (disables submit_statement, propose_corporate_action, and propose_transaction_changes)",
     )
     p_mcp.add_argument(
         "--host",

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
 from chavanni.core.ledger.settlement import _VOLATILE_DETAIL_KEYS
@@ -118,6 +119,45 @@ def forget_saved(conn: sqlite3.Connection, scope: str) -> None:
     conn.execute("DELETE FROM saved_records WHERE scope = ?", (scope,))
 
 
+def recount_saved_actions(conn: sqlite3.Connection) -> None:
+    """Recount surviving `user_actions` rows into `saved_records` (preserving `sqlite_sequence`).
+
+    Refuses to overwrite a damaged `saved_records` count or damaged `user_actions` checksum.
+    """
+    existing = conn.execute(
+        "SELECT n, last, checksum FROM saved_records WHERE scope = ?",
+        (ACTIONS_SCOPE,),
+    ).fetchone()
+    if existing is not None and existing["checksum"] != _count_checksum(
+        ACTIONS_SCOPE, int(existing["n"]), int(existing["last"])
+    ):
+        raise ValueError("Saved action count checksum is damaged; refusing to recount.")
+    for r in conn.execute(
+        "SELECT seq, after_commit, kind, instrument_id, content, content_sha, checksum FROM user_actions"
+    ):
+        if content_checksum(str(r["content"])) != str(r["content_sha"]):
+            raise ValueError("A saved user action's content checksum is damaged.")
+        if str(r["checksum"]) != action_checksum(
+            int(r["seq"]),
+            int(r["after_commit"]),
+            str(r["kind"]),
+            r["instrument_id"],
+            str(r["content_sha"]),
+        ):
+            raise ValueError("A saved user action's record checksum is damaged.")
+    n, last = conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM user_actions"
+    ).fetchone()
+    n_int, last_int = int(n), int(last)
+    if n_int == 0:
+        forget_saved(conn, ACTIONS_SCOPE)
+    else:
+        conn.execute(
+            "INSERT OR REPLACE INTO saved_records (scope, n, last, checksum) VALUES (?, ?, ?, ?)",
+            (ACTIONS_SCOPE, n_int, last_int, _count_checksum(ACTIONS_SCOPE, n_int, last_int)),
+        )
+
+
 def saved_sets_off(conn: sqlite3.Connection) -> list[str]:
     """The scopes whose records do not add up: wrong count or last number, or a count that is damaged.
 
@@ -202,11 +242,21 @@ def added_origin(conn: sqlite3.Connection) -> str:
     return f"a{next_seq(conn, 'user_actions')}"
 
 
-def record_row_action(conn: sqlite3.Connection, kind: str, row: sqlite3.Row, **args: object) -> int:
+def record_row_action(
+    conn: sqlite3.Connection,
+    kind: str,
+    row: sqlite3.Row,
+    *,
+    meta: Mapping[str, Any] | None = None,
+    **args: object,
+) -> int:
     """Save an edit or a delete of one row: its origin, and what was done to it. Returns its number."""
-    return record_user_action(
-        conn, kind, int(row["instrument_id"]), {"origin": row["origin"], "args": args}
-    )
+    payload: dict[str, Any] = {"origin": row["origin"], "args": args}
+    if meta:
+        for k, v in meta.items():
+            if k not in ("origin", "args", "states") and v is not None:
+                payload[str(k)] = v
+    return record_user_action(conn, kind, int(row["instrument_id"]), payload)
 
 
 def record_added_row(conn: sqlite3.Connection, row: sqlite3.Row) -> None:

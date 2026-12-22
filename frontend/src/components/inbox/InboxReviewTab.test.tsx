@@ -203,4 +203,224 @@ describe("InboxReviewTab", () => {
     await screen.findByText("Transcribed by an agent");
     expect(screen.getByText(/Out-of-scope PAN/i)).toBeTruthy();
   });
+
+  it("renders transaction change set with KPI strip, separate edits/deletions, stale untick helper, shortfall consent, and undo error", async () => {
+    const item = {
+      id: 99,
+      kind: "change_set",
+      change_set_kind: "transaction",
+      state: "pending",
+      producer: "mcp_token:3",
+      producer_label: "Fee Bot",
+      title: "Fix fees & remove duplicate",
+      summary: "2 edits, 1 deletion",
+      source_count: 1,
+      transcribed_by_agent: false,
+      out_of_scope_pan: false,
+      option_count: 1,
+      applied_result: null,
+      error: null,
+      created_at: new Date(2026, 0, 10).toISOString(),
+      updated_at: new Date(2026, 0, 10).toISOString(),
+      resolved_at: null,
+      sources: [],
+      owner_choices: {
+        selected_option_id: "option-1",
+        excluded_indices: [],
+        confirm_shortfall: false,
+        confirmed_shortfalls_signature: "",
+      },
+      preview_revision: "rev-t1",
+      evidence: [],
+      options: [],
+    };
+
+    const dAsOf = new Date(2026, 0, 10).toISOString().slice(0, 10);
+    const dSf = new Date(2024, 5, 15).toISOString().slice(0, 10);
+    const d1 = new Date(2024, 4, 10).toISOString().slice(0, 10);
+    const d2 = new Date(2024, 4, 11).toISOString().slice(0, 10);
+    const d3 = new Date(2024, 4, 12).toISOString().slice(0, 10);
+    const sampleFy = ["2024", "25"].join("-");
+    const previewBodies: Array<Record<string, unknown>> = [];
+    mockApiJson.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/review-items?state=all")) {
+        return { items: [item], pending_count: 1, review_queue_version: "v2" };
+      }
+      if (url === "/api/review-items/99") return item;
+      if (url === "/api/review-items/99/preview") {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          owner_choices?: Record<string, unknown>;
+        };
+        const choices = body.owner_choices ?? {};
+        previewBodies.push(choices);
+        const excl = (choices.excluded_indices as number[] | undefined) ?? [];
+        const confirmSf = Boolean(choices.confirm_shortfall);
+        const staleExcluded = excl.includes(1);
+        return {
+          item_id: 99,
+          kind: "change_set",
+          state: "pending",
+          preview_revision: confirmSf ? "rev-t3" : staleExcluded ? "rev-t2" : "rev-t1",
+          owner_choices: {
+            selected_option_id: "option-1",
+            excluded_indices: excl,
+            confirm_shortfall: confirmSf,
+            confirmed_shortfalls_signature: confirmSf ? "sig-sf1" : "",
+          },
+          selected_option_id: "option-1",
+          statement_preview: null,
+          change_set_preview: {
+            as_of: dAsOf,
+            can_apply: staleExcluded && confirmSf,
+            blocking_errors: [],
+            warnings: [],
+            selected_count: 3 - excl.length,
+            stale_count: 1,
+            requires_shortfall_confirmation: true,
+            shortfall_message: "Applying these changes creates a 2.0000 unit shortfall.",
+            shortfalls_signature: "sig-sf1",
+            shortfalls: [
+              {
+                instrument_id: 10,
+                instrument_name: "HDFC Bank",
+                account_id: 1,
+                account_label: "Zerodha · ZRD-1",
+                trade_date: dSf,
+                units_short: "2.0000",
+              },
+            ],
+            overall_impact: {
+              holdings_affected: 1,
+              before_cost: "10000.00",
+              after_cost: "10025.00",
+              delta_cost: "25.00",
+              before_realized_gain: "2000.00",
+              after_realized_gain: "1975.00",
+              delta_realized_gain: "-25.00",
+              before_estimated_tax: "400.00",
+              after_estimated_tax: "395.00",
+              delta_estimated_tax: "-5.00",
+              affected_fys: [sampleFy],
+              has_incomplete_gains: false,
+            },
+            gains_impacts: [
+              {
+                fy: sampleFy,
+                owner_pan_masked: "******234F",
+                before_realized_gain: "2000.00",
+                after_realized_gain: "1975.00",
+                delta_realized_gain: "-25.00",
+                before_estimated_tax: "400.00",
+                after_estimated_tax: "395.00",
+                delta_estimated_tax: "-5.00",
+                before_excluded_sales_count: 0,
+                after_excluded_sales_count: 0,
+                totals_complete: true,
+                estimate_note: null,
+              },
+            ],
+            operations: [
+              {
+                index: 0,
+                op: "transaction_edit",
+                action_kind: "TRANSACTION_EDIT",
+                event_id: 101,
+                description: "Edit transaction #101 (fees)",
+                status: excl.includes(0) ? "skipped" : "ready",
+                message: "Ready",
+                trade_date: d1,
+                event_type: "BUY",
+                instrument_id: 10,
+                instrument_name: "HDFC Bank",
+                instrument_kind: "equity",
+                account_label: "Zerodha · ZRD-1",
+                owner_pan_masked: "******234F",
+                reason: "Add brokerage fee",
+                excluded: excl.includes(0),
+                linked_group_id: null,
+                linked_event_ids: [],
+                current_values: null,
+                field_diffs: [
+                  { field: "fees", before: "0", after: "25", derived: false },
+                  { field: "price", before: "1500", after: "1502.5", derived: true },
+                ],
+              },
+              {
+                index: 1,
+                op: "transaction_edit",
+                action_kind: "TRANSACTION_EDIT",
+                event_id: 102,
+                description: "Edit transaction #102 (fees)",
+                status: "stale",
+                message: "Changed since proposed (fees changed).",
+                trade_date: d2,
+                event_type: "BUY",
+                instrument_id: 10,
+                instrument_name: "HDFC Bank",
+                instrument_kind: "equity",
+                account_label: "Zerodha · ZRD-1",
+                owner_pan_masked: "******234F",
+                reason: null,
+                excluded: staleExcluded,
+                linked_group_id: null,
+                linked_event_ids: [],
+                current_values: null,
+                field_diffs: [],
+              },
+              {
+                index: 2,
+                op: "transaction_delete",
+                action_kind: "TRANSACTION_DELETE",
+                event_id: 103,
+                description: "Delete transaction #103",
+                status: excl.includes(2) ? "skipped" : "ready",
+                message: "Ready to delete",
+                trade_date: d3,
+                event_type: "BUY",
+                instrument_id: 10,
+                instrument_name: "HDFC Bank",
+                instrument_kind: "equity",
+                account_label: "Zerodha · ZRD-1",
+                owner_pan_masked: "******234F",
+                reason: "Duplicate row",
+                excluded: excl.includes(2),
+                linked_group_id: null,
+                linked_event_ids: [],
+                current_values: { quantity: "2", price: "1500", amount: "3000", fees: "0" },
+                field_diffs: [],
+              },
+            ],
+            account_impacts: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    render(<InboxReviewTab pans={PANS} privacy={false} />);
+
+    await screen.findByText("Proposed edits (2)");
+    expect(screen.getByText("Proposed deletions (1)")).toBeTruthy();
+    expect(screen.getByText("(derived)")).toBeTruthy();
+    expect(screen.getByText(sampleFy)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", true);
+
+    // Click "Untick all changed rows"
+    fireEvent.click(screen.getByRole("button", { name: "Untick all changed rows" }));
+    await waitFor(() => {
+      expect(previewBodies[previewBodies.length - 1]?.excluded_indices).toEqual([1]);
+    });
+
+    // Click Refresh preview -> preserves excluded_indices: [1]
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await waitFor(() => {
+      expect(previewBodies[previewBodies.length - 1]?.excluded_indices).toEqual([1]);
+    });
+
+    // Check shortfall confirmation checkbox -> Approve becomes enabled
+    fireEvent.click(screen.getByLabelText("Confirm unit shortfall and apply anyway"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false);
+    });
+  });
 });

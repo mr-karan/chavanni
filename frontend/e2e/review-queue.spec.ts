@@ -170,4 +170,63 @@ test("agent submits statement & corporate action via MCP, owner reviews, approve
   await expect(page.getByText("Paused", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Resume" }).first().click();
   await expect(page.getByText("Active", { exact: true })).toBeVisible();
+
+  // 4) Bulk transaction edits & deletions via MCP -> Review in Inbox -> untick -> approve -> undo
+  const eventsRes = await mcpCall(server.url, rawToken, "list_events", { limit: 20 });
+  const eventsList = (Array.isArray(eventsRes) ? eventsRes : (eventsRes.result as Array<Record<string, unknown>>)) ?? [];
+  const buyEvents = eventsList.filter((e) => e.event_type === "BUY");
+  expect(buyEvents.length).toBeGreaterThanOrEqual(2);
+  const ev1 = buyEvents[0];
+  const ev2 = buyEvents[1];
+
+  const bulkReceipt = await mcpCall(server.url, rawToken, "propose_transaction_changes", {
+    title: "E2E Bulk Fee Fix",
+    retry_key: "e2e-bulk-1",
+    changes: [
+      {
+        op: "transaction_edit",
+        event_id: ev1.id,
+        expected: {
+          event_type: ev1.event_type,
+          trade_date: ev1.trade_date,
+          quantity: ev1.exact_quantity,
+          price: ev1.exact_price,
+          amount: ev1.exact_amount,
+          fees: ev1.exact_fees,
+        },
+        changes: { fees: "19.50" },
+        reason: "Add contract note brokerage",
+      },
+      {
+        op: "transaction_edit",
+        event_id: ev2.id,
+        expected: {
+          event_type: ev2.event_type,
+          trade_date: ev2.trade_date,
+          quantity: ev2.exact_quantity,
+          price: ev2.exact_price,
+          amount: ev2.exact_amount,
+          fees: ev2.exact_fees,
+        },
+        changes: { fees: "15.00" },
+        reason: "Add contract note brokerage",
+      },
+    ],
+  });
+  expect(bulkReceipt.state).toBe("queued");
+
+  await page.goto(`${server.url}/#inbox`);
+  await expect(page.getByText("E2E Bulk Fee Fix").first()).toBeVisible();
+  await expect(page.getByText("Proposed edits (2)")).toBeVisible();
+  await runAxeLightAndDark(page, "Inbox Bulk Transaction Review");
+
+  // Untick second row, approve first row, then undo cleanly
+  await page.getByLabel(`Include edit for transaction #${ev2.id}`).uncheck();
+  await expect(page.getByText("Skipped")).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /Approved/ })).toBeVisible();
+  await expect(page.getByText(/Edited 1 · Deleted 0 · Skipped 1/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /Undid/ })).toBeVisible();
 });

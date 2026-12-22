@@ -382,7 +382,7 @@ def _account_instrument_text(
 def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
     effects: dict[int, LostEdit] = {}
     for action in conn.execute(
-        "SELECT seq, instrument_id FROM user_actions WHERE kind = 'edit' ORDER BY seq"
+        "SELECT seq, instrument_id, content FROM user_actions WHERE kind = 'edit' ORDER BY seq"
     ):
         seq = int(action["seq"])
         row = conn.execute(
@@ -398,11 +398,19 @@ def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
         ).fetchone()
         if row is None:
             continue
+        proposed_by: str | None = None
+        try:
+            content_obj = json.loads(str(action["content"] or "{}"))
+            if isinstance(content_obj, dict) and content_obj.get("proposed_by"):
+                proposed_by = str(content_obj["proposed_by"])
+        except json.JSONDecodeError:
+            proposed_by = None
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )
+        by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
-            f"Your edit to {instrument} in {account} on {row['trade_date']} "
+            f"Your edit{by_text} to {instrument} in {account} on {row['trade_date']} "
             f"(quantity {plain_units(Decimal(str(row['quantity'])))}) would be lost: "
             "the file will be imported as parsed again."
         )
@@ -427,6 +435,33 @@ def _deletions_at_risk(
         for key in before.units.keys() | after.units.keys()
         if before.units.get(key, Decimal("0")) != after.units.get(key, Decimal("0"))
     }
+    active_origins: set[str] = {
+        str(r[0])
+        for r in conn.execute(
+            """
+            SELECT DISTINCT le.origin FROM ledger_events le
+            WHERE le.origin IS NOT NULL
+              AND le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            """
+        )
+    }
+    delete_proposer_by_origin: dict[str, str] = {}
+    for action in conn.execute(
+        "SELECT content FROM user_actions WHERE kind = 'delete' ORDER BY seq"
+    ):
+        try:
+            content_obj = json.loads(str(action["content"] or "{}"))
+            if isinstance(content_obj, dict) and content_obj.get("origin") and content_obj.get("proposed_by"):
+                delete_proposer_by_origin[str(content_obj["origin"])] = str(
+                    content_obj["proposed_by"]
+                )
+        except json.JSONDecodeError:
+            continue
+
     found: dict[str, LostEdit] = {}
     for row in conn.execute(
         """
@@ -438,11 +473,16 @@ def _deletions_at_risk(
     ):
         if int(row["instrument_id"]) not in risky:
             continue
+        origin = row["origin"]
+        if origin is not None and str(origin) in active_origins:
+            continue
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )
+        proposed_by = delete_proposer_by_origin.get(str(origin)) if origin is not None else None
+        by_text = f" (proposed by {proposed_by})" if proposed_by else ""
         message = (
-            f"You deleted {instrument} in {account} on {row['trade_date']} "
+            f"You deleted{by_text} {instrument} in {account} on {row['trade_date']} "
             f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
             "Reading the file again can bring it back."
         )

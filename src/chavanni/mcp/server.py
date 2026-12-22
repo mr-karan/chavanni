@@ -44,6 +44,9 @@ from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     DISPOSAL_EVENTS,
+    EPF_EMPLOYEE_KEY,
+    EPF_EMPLOYER_KEY,
+    EPF_TAXABLE_CORPUS_KEY,
     compute_holdings,
     compute_reconcile,
     compute_unmatched_sales,
@@ -59,11 +62,17 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.fixed_deposits import deposit_terms, masked_reference
 from chavanni.core.ledger.models import ZERO, Ledger
-from chavanni.core.ledger.mutations import ALLOWED_EDIT_EVENT_TYPES
+from chavanni.core.ledger.mutations import (
+    ACQUIRED_ON_EVENT_TYPES,
+    ALLOWED_EDIT_EVENT_TYPES,
+)
 from chavanni.core.ledger.quality import (
+    ACQUIRED_ON_KEY,
+    KNOWN,
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
     UNITS_MISMATCH,
+    acquisition_facts,
     event_facts_with_replay,
     event_quality,
     figure_quality,
@@ -91,6 +100,7 @@ from chavanni.core.review_queue import (
     ReviewQueueError,
     enqueue_change_set,
     enqueue_statement,
+    enqueue_transaction_change_set,
 )
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan, mask_pran
@@ -849,8 +859,8 @@ def create_mcp_server(
         "Chavanni",
         instructions=(
             f"Access to the {source} Chavanni data set. Read tools are strictly read-only; "
-            "write tools (`submit_statement`, `propose_corporate_action`) only queue items for "
-            "owner approval in Inbox. "
+            "write tools (`submit_statement`, `propose_corporate_action`, "
+            "`propose_transaction_changes`) only queue items for owner approval in Inbox. "
             + (
                 "The CLI and MCP use the real installation unless --sample is passed."
                 if not initial_cfg.sample_mode
@@ -1599,28 +1609,87 @@ def create_mcp_server(
         conn = _open_ro()
         try:
             ledger = _ledger(conn)
+            eff_pan = _resolve_pan(ledger, pan)
+            _require_instrument(ledger, instrument_id)
+            selected_events = []
+            skipped = 0
+            for ev in reversed(ledger.listed_events):
+                acc = ledger.accounts[ev.account_id]
+                if eff_pan and acc.owner_pan != eff_pan:
+                    continue
+                if instrument_id is not None and ev.instrument_id != instrument_id:
+                    continue
+                if ev_type_filter and ev.event_type.upper() != ev_type_filter:
+                    continue
+                if d_from and ev.trade_date < d_from:
+                    continue
+                if d_to and ev.trade_date > d_to:
+                    continue
+                if skipped < safe_offset:
+                    skipped += 1
+                    continue
+                selected_events.append(ev)
+                if len(selected_events) >= safe_limit:
+                    break
+
+            raw_rows_by_id: dict[int, Any] = {}
+            if selected_events:
+                ev_ids = [ev.id for ev in selected_events]
+                marks = ",".join("?" for _ in ev_ids)
+                for r in conn.execute(
+                    f"SELECT id, event_type, quantity, price, amount, fees, detail "
+                    f"FROM ledger_events WHERE id IN ({marks})",
+                    tuple(ev_ids),
+                ):
+                    raw_rows_by_id[int(r["id"])] = r
         finally:
             conn.close()
-        eff_pan = _resolve_pan(ledger, pan)
-        _require_instrument(ledger, instrument_id)
+
+        def _exact_detail_amount(det: dict[str, Any], key: str) -> str | None:
+            raw_v = det.get(key)
+            if raw_v is None or raw_v == "":
+                return None
+            try:
+                return plain_units(Decimal(str(raw_v)))
+            except Exception:  # noqa: BLE001
+                return str(raw_v)
+
         out = []
-        skipped = 0
-        for ev in reversed(ledger.listed_events):
+        for ev in selected_events:
             acc = ledger.accounts[ev.account_id]
             inst = ledger.instruments[ev.instrument_id]
-            if eff_pan and acc.owner_pan != eff_pan:
-                continue
-            if instrument_id is not None and ev.instrument_id != instrument_id:
-                continue
-            if ev_type_filter and ev.event_type.upper() != ev_type_filter:
-                continue
-            if d_from and ev.trade_date < d_from:
-                continue
-            if d_to and ev.trade_date > d_to:
-                continue
-            if skipped < safe_offset:
-                skipped += 1
-                continue
+            raw_row = raw_rows_by_id.get(ev.id)
+            if raw_row is not None:
+                raw_qty = Decimal(str(raw_row["quantity"]))
+                raw_px = Decimal(str(raw_row["price"]))
+                raw_amt = Decimal(str(raw_row["amount"]))
+                raw_fees = Decimal(str(raw_row["fees"]))
+                try:
+                    raw_detail = json.loads(str(raw_row["detail"] or "{}"))
+                    if not isinstance(raw_detail, dict):
+                        raw_detail = {}
+                except json.JSONDecodeError:
+                    raw_detail = {}
+                raw_ev_type = str(raw_row["event_type"])
+            else:
+                raw_qty = ev.quantity
+                raw_px = ev.price
+                raw_amt = ev.amount
+                raw_fees = ev.fees
+                raw_detail = ev.detail if isinstance(ev.detail, dict) else {}
+                raw_ev_type = ev.event_type
+
+            stored_facts = (
+                acquisition_facts(raw_ev_type, raw_detail, raw_amt, raw_fees)
+                if raw_ev_type in ACQUISITION_EVENTS
+                else KNOWN
+            )
+            acq_on_raw = (
+                raw_detail.get(ACQUIRED_ON_KEY)
+                if raw_ev_type in ACQUIRED_ON_EVENT_TYPES
+                else None
+            )
+            nps_sc = bool(raw_detail.get("nps_scheme_change"))
             out.append(
                 {
                     "id": ev.id,
@@ -1628,6 +1697,7 @@ def create_mcp_server(
                     "event_type": ev.event_type,
                     "instrument_id": ev.instrument_id,
                     "instrument_name": inst.name,
+                    "instrument_kind": inst.kind,
                     "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
@@ -1648,6 +1718,24 @@ def create_mcp_server(
                         else f"{to_paisa(ev.amount):.2f}"
                     ),
                     "fees": f"{to_paisa(ev.fees):.2f}",
+                    "exact_quantity": plain_units(raw_qty),
+                    "exact_price": plain_units(raw_px),
+                    "exact_amount": plain_units(raw_amt),
+                    "exact_fees": plain_units(raw_fees),
+                    "cost_known": stored_facts.cost_known,
+                    "acquired_known": stored_facts.acquired_known,
+                    "acquired_on": str(acq_on_raw) if acq_on_raw else None,
+                    "employee_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYEE_KEY),
+                    "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
+                    "voluntary_amount": _exact_detail_amount(raw_detail, "voluntary_amount"),
+                    "taxable_corpus": _exact_detail_amount(raw_detail, EPF_TAXABLE_CORPUS_KEY),
+                    "nps_charge": bool(raw_detail.get("nps_charge")),
+                    "nps_scheme_change": nps_sc,
+                    "nps_change_id": (
+                        str(raw_detail.get("change_id"))
+                        if nps_sc and raw_detail.get("change_id")
+                        else None
+                    ),
                     "source_kind": ev.source_kind,
                     "quality_reasons": (
                         []
@@ -1674,8 +1762,6 @@ def create_mcp_server(
                     ),
                 }
             )
-            if len(out) >= safe_limit:
-                break
         return out
 
     @_tool
@@ -2285,6 +2371,56 @@ def create_mcp_server(
                 choices=choices,
                 retry_key=retry_key,
                 title=title,
+                token_id=scope.token_id,
+            )
+            return {
+                "submission_id": receipt.submission_id,
+                "state": receipt.state,
+                "deduplicated": receipt.deduplicated,
+            }
+        finally:
+            conn.close()
+
+    @_tool
+    def propose_transaction_changes(
+        changes: list[dict[str, Any]],
+        evidence: dict[str, Any] | list[dict[str, Any]] | None = None,
+        retry_key: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Propose bulk transaction edits or deletions for owner review in Inbox (max 200 rows per batch).
+
+        Never mutates the ledger directly; every change waits in Inbox -> Review with a full
+        before -> after preview (holdings, cash/FD/EPF/PPF balances, custom valuations, realized
+        gains and estimated tax).
+
+        Each entry in `changes` (1..200 items, unique `event_id`) must specify:
+        - `op`: `"transaction_edit"` or `"transaction_delete"`
+        - `event_id`: positive integer ID from `list_events`
+        - `expected`: snapshot of the current stored row with 6 mandatory fields (`event_type`,
+          `trade_date`, `quantity`, `price`, `amount`, `fees` as exact plain decimal strings from
+          `list_events` `exact_*` fields) plus optional detail fields (`cost_known`, `acquired_on`,
+          `employee_amount`, `employer_amount`, `voluntary_amount`, `taxable_corpus`)
+        - `reason` (optional): short explanation shown to the owner
+        - `changes` (required for `"transaction_edit"`): non-empty subset of the 12 editable fields
+          (`event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees`, `cost_known`,
+          `acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
+          `taxable_corpus`). Omitted fields stay unchanged; pass `""` or `null` to clear clearable
+          fields (`acquired_on`, `employee_amount`, `employer_amount`, `voluntary_amount`,
+          `taxable_corpus`).
+        """
+        conn, scope = _open_rw_for_write("propose")
+        try:
+            producer = f"mcp_token:{scope.token_id}" if scope.token_id is not None else "mcp_stdio"
+            receipt = enqueue_transaction_change_set(
+                conn,
+                changes=changes,
+                producer=producer,
+                producer_label=scope.label,
+                evidence=evidence,
+                retry_key=retry_key,
+                title=title,
+                allowed_pan_ids=scope.allowed_pan_ids,
                 token_id=scope.token_id,
             )
             return {

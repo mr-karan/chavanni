@@ -38,7 +38,7 @@ const PRESET_OPTIONS: Array<{
     label: "AI agent",
     permissionsLabel: "read, submit, propose",
     description:
-      "Can read your portfolio, submit statements, and propose corporate actions. Every write waits in Inbox.",
+      "Can read your portfolio, submit statements, and propose corporate actions or bulk transaction edits and deletions. Every write waits in Inbox.",
   },
 ];
 

@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
@@ -238,25 +239,25 @@ def _expanded_change_deletion(
     return [selected[i] for i in sorted(selected)], sorted(selected_changes)
 
 
-def delete_events_info(
+def delete_events_detailed(
     conn: sqlite3.Connection,
     event_ids: list[int],
     *,
     reason: str = "Deleted by user",
     confirm_shortfall: bool = False,
     record: bool = True,
-) -> tuple[int, list[str]]:
+    action_metadata: Mapping[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Delete events, expanding any NPS scheme-change leg to the whole change.
 
-    Returns (reversed count, scheme-change ids deleted). Other rows (including contributions or
-    charges earlier than a scheme change) delete like any mutual fund row with the normal
-    shortfall check and confirmation.
+    Returns (per-deleted-row records, scheme-change ids deleted). Each record carries
+    `orig_id`, `rev_id`, `action_seq`, `instrument_id`, `origin`, `import_file_id`, `nps_change_id`.
     """
     clean_ids = sorted({int(eid) for eid in event_ids if int(eid) > 0})
     if not clean_ids:
-        return 0, []
+        return [], []
     now = datetime.now(UTC).isoformat()
-    reversed_count = 0
+    deleted_records: list[dict[str, Any]] = []
     with write_tx(conn):
         placeholders = ",".join("?" for _ in clean_ids)
         expanded_rows, change_ids = _expanded_change_deletion(conn, clean_ids)
@@ -296,19 +297,66 @@ def delete_events_info(
                 tuple(clean_ids),
             ).fetchall()
             if not rows:
-                return 0, []
+                return [], []
         instrument_ids = sorted({int(r["instrument_id"]) for r in rows})
         before = None if confirm_shortfall else unmatched_units_by_key(conn, instrument_ids)
         for r in rows:
-            _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
+            rev_id = _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
+            action_seq: int | None = None
             if record:
-                record_row_action(conn, "delete", r, reason=reason)
-            reversed_count += 1
+                action_seq = record_row_action(
+                    conn, "delete", r, meta=action_metadata, reason=reason
+                )
+            det = _event_detail_dict(r)
+            cid = (
+                str(det.get("change_id")).strip()
+                if det.get("nps_scheme_change") and det.get("change_id")
+                else None
+            )
+            deleted_records.append(
+                {
+                    "orig_id": int(r["id"]),
+                    "rev_id": rev_id,
+                    "action_seq": action_seq,
+                    "instrument_id": int(r["instrument_id"]),
+                    "origin": r["origin"],
+                    "import_file_id": (
+                        int(r["import_file_id"]) if r["import_file_id"] is not None else None
+                    ),
+                    "nps_change_id": cid,
+                }
+            )
         if before is not None:
             check_new_shortfalls(
                 conn, instrument_ids, before, verb="Deleting", confirm_word="delete"
             )
-    return reversed_count, change_ids
+    return deleted_records, change_ids
+
+
+def delete_events_info(
+    conn: sqlite3.Connection,
+    event_ids: list[int],
+    *,
+    reason: str = "Deleted by user",
+    confirm_shortfall: bool = False,
+    record: bool = True,
+    action_metadata: Mapping[str, Any] | None = None,
+) -> tuple[int, list[str]]:
+    """Delete events, expanding any NPS scheme-change leg to the whole change.
+
+    Returns (reversed count, scheme-change ids deleted). Other rows (including contributions or
+    charges earlier than a scheme change) delete like any mutual fund row with the normal
+    shortfall check and confirmation.
+    """
+    deleted_records, change_ids = delete_events_detailed(
+        conn,
+        event_ids,
+        reason=reason,
+        confirm_shortfall=confirm_shortfall,
+        record=record,
+        action_metadata=action_metadata,
+    )
+    return len(deleted_records), change_ids
 
 
 def delete_events(
@@ -1014,6 +1062,7 @@ def edit_event(
     origin: str | None = None,
     save_key: str | None = None,
     save_fingerprint: str | None = None,
+    action_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
 
@@ -1589,6 +1638,8 @@ def edit_event(
     new_detail.pop("_order_key", None)
     new_detail.pop("save_key", None)
     new_detail.pop("save_fingerprint", None)
+    new_detail.pop("review_item_id", None)
+    new_detail.pop("proposed_by", None)
     if save_key and save_fingerprint:
         new_detail["save_key"] = save_key
         new_detail["save_fingerprint"] = save_fingerprint
@@ -1674,6 +1725,24 @@ def edit_event(
                 "recorded; change or clear the purchase date too."
             )
 
+    if instrument_kind == "nps":
+        from chavanni.core.nps import validate_nps_scheme_change_events
+
+        if old_detail.get("nps_charge") and ev_type != "TRANSFER_OUT":
+            raise ValueError("An NPS charge must remain a TRANSFER_OUT.")
+        validate_nps_scheme_change_events(
+            [
+                {
+                    "event_type": ev_type,
+                    "kind": "nps",
+                    "price": _plain_decimal(px_d),
+                    "amount": _plain_decimal(amt_d),
+                    "fees": _plain_decimal(fees_d),
+                    "detail": new_detail,
+                }
+            ]
+        )
+
     now = datetime.now(UTC).isoformat()
     dkey = hashlib.sha256(f"EDIT|{row['id']}|{now}|{secrets.token_hex(6)}".encode()).hexdigest()[:32]
 
@@ -1719,7 +1788,7 @@ def edit_event(
                 "voluntary_amount": voluntary_amount,
                 "taxable_corpus": taxable_corpus,
             }
-            origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"
+            origin = f"e{record_row_action(conn, 'edit', still_active, meta=action_metadata, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(
             """
             INSERT INTO ledger_events (

@@ -6769,6 +6769,11 @@ export interface components {
             instrument_name: string;
             /** Isin */
             isin?: string | null;
+            /**
+             * Impact Kind
+             * @default units
+             */
+            impact_kind: string;
             /** Before Units */
             before_units: string;
             /** After Units */
@@ -6779,6 +6784,12 @@ export interface components {
             before_cost: string;
             /** After Cost */
             after_cost: string;
+            /** Before Value */
+            before_value?: string | null;
+            /** After Value */
+            after_value?: string | null;
+            /** Delta Value */
+            delta_value?: string | null;
         };
         /** ReviewApproveRequest */
         ReviewApproveRequest: {
@@ -6793,14 +6804,52 @@ export interface components {
         ReviewChangeSetOpEffectDto: {
             /** Index */
             index: number;
+            /**
+             * Op
+             * @default corporate_action
+             */
+            op: string;
             /** Action Kind */
             action_kind: string;
+            /** Event Id */
+            event_id?: number | null;
             /** Description */
             description: string;
             /** Status */
             status: string;
             /** Message */
             message: string;
+            /** Trade Date */
+            trade_date?: string | null;
+            /** Event Type */
+            event_type?: string | null;
+            /** Instrument Id */
+            instrument_id?: number | null;
+            /** Instrument Name */
+            instrument_name?: string | null;
+            /** Instrument Kind */
+            instrument_kind?: string | null;
+            /** Account Label */
+            account_label?: string | null;
+            /** Owner Pan Masked */
+            owner_pan_masked?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Excluded
+             * @default false
+             */
+            excluded: boolean;
+            /** Linked Group Id */
+            linked_group_id?: string | null;
+            /** Linked Event Ids */
+            linked_event_ids?: number[];
+            /** Current Values */
+            current_values?: {
+                [key: string]: unknown;
+            } | null;
+            /** Field Diffs */
+            field_diffs?: components["schemas"]["ReviewFieldDiffDto"][];
         };
         /** ReviewChangeSetPreviewDto */
         ReviewChangeSetPreviewDto: {
@@ -6816,6 +6865,33 @@ export interface components {
             operations?: components["schemas"]["ReviewChangeSetOpEffectDto"][];
             /** Account Impacts */
             account_impacts?: components["schemas"]["ReviewAccountImpactDto"][];
+            /** Gains Impacts */
+            gains_impacts?: components["schemas"]["ReviewGainsImpactDto"][];
+            overall_impact?: components["schemas"]["ReviewOverallImpactDto"] | null;
+            /** Shortfalls */
+            shortfalls?: components["schemas"]["ReviewShortfallDto"][];
+            /** Shortfall Message */
+            shortfall_message?: string | null;
+            /**
+             * Requires Shortfall Confirmation
+             * @default false
+             */
+            requires_shortfall_confirmation: boolean;
+            /**
+             * Shortfalls Signature
+             * @default
+             */
+            shortfalls_signature: string;
+            /**
+             * Selected Count
+             * @default 0
+             */
+            selected_count: number;
+            /**
+             * Stale Count
+             * @default 0
+             */
+            stale_count: number;
         };
         /** ReviewEvidenceDto */
         ReviewEvidenceDto: {
@@ -6826,12 +6902,64 @@ export interface components {
             /** Quote */
             quote?: string | null;
         };
+        /** ReviewFieldDiffDto */
+        ReviewFieldDiffDto: {
+            /** Field */
+            field: string;
+            /** Before */
+            before: string;
+            /** After */
+            after: string;
+            /**
+             * Derived
+             * @default false
+             */
+            derived: boolean;
+        };
+        /** ReviewGainsImpactDto */
+        ReviewGainsImpactDto: {
+            /** Fy */
+            fy: string;
+            /** Owner Pan Masked */
+            owner_pan_masked: string;
+            /** Before Realized Gain */
+            before_realized_gain: string;
+            /** After Realized Gain */
+            after_realized_gain: string;
+            /** Delta Realized Gain */
+            delta_realized_gain: string;
+            /** Before Estimated Tax */
+            before_estimated_tax: string;
+            /** After Estimated Tax */
+            after_estimated_tax: string;
+            /** Delta Estimated Tax */
+            delta_estimated_tax: string;
+            /**
+             * Before Excluded Sales Count
+             * @default 0
+             */
+            before_excluded_sales_count: number;
+            /**
+             * After Excluded Sales Count
+             * @default 0
+             */
+            after_excluded_sales_count: number;
+            /**
+             * Totals Complete
+             * @default true
+             */
+            totals_complete: boolean;
+            /** Estimate Note */
+            estimate_note?: string | null;
+        };
         /** ReviewItemDetailDto */
         ReviewItemDetailDto: {
             /** Id */
             id: number;
             /** Kind */
             kind: string;
+            /** Change Set Kind */
+            change_set_kind?: string | null;
             /** State */
             state: string;
             /** Producer */
@@ -6904,6 +7032,8 @@ export interface components {
             id: number;
             /** Kind */
             kind: string;
+            /** Change Set Kind */
+            change_set_kind?: string | null;
             /** State */
             state: string;
             /** Producer */
@@ -6962,6 +7092,66 @@ export interface components {
             /** Producer Label */
             producer_label?: string | null;
         };
+        /** ReviewOverallImpactDto */
+        ReviewOverallImpactDto: {
+            /**
+             * Holdings Affected
+             * @default 0
+             */
+            holdings_affected: number;
+            /**
+             * Before Cost
+             * @default 0.00
+             */
+            before_cost: string;
+            /**
+             * After Cost
+             * @default 0.00
+             */
+            after_cost: string;
+            /**
+             * Delta Cost
+             * @default 0.00
+             */
+            delta_cost: string;
+            /**
+             * Before Realized Gain
+             * @default 0.00
+             */
+            before_realized_gain: string;
+            /**
+             * After Realized Gain
+             * @default 0.00
+             */
+            after_realized_gain: string;
+            /**
+             * Delta Realized Gain
+             * @default 0.00
+             */
+            delta_realized_gain: string;
+            /**
+             * Before Estimated Tax
+             * @default 0.00
+             */
+            before_estimated_tax: string;
+            /**
+             * After Estimated Tax
+             * @default 0.00
+             */
+            after_estimated_tax: string;
+            /**
+             * Delta Estimated Tax
+             * @default 0.00
+             */
+            delta_estimated_tax: string;
+            /** Affected Fys */
+            affected_fys?: string[];
+            /**
+             * Has Incomplete Gains
+             * @default false
+             */
+            has_incomplete_gains: boolean;
+        };
         /** ReviewPreviewRequest */
         ReviewPreviewRequest: {
             /** Owner Choices */
@@ -6992,6 +7182,21 @@ export interface components {
         ReviewRejectRequest: {
             /** Reason */
             reason?: string | null;
+        };
+        /** ReviewShortfallDto */
+        ReviewShortfallDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Trade Date */
+            trade_date: string;
+            /** Units Short */
+            units_short: string;
         };
         /** ReviewSourceDto */
         ReviewSourceDto: {

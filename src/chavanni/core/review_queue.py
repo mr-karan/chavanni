@@ -11,12 +11,17 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from chavanni.core.change_sets import (
+    CORPORATE_ACTION_OP_KINDS,
+    MAX_BULK_CHANGE_ROWS,
+    MAX_OPS_PER_OPTION,
+    TRANSACTION_OP_KINDS,
     ChangeSetUndoBlockedError,
     all_ops_already_recorded,
     apply_change_set,
     canonical_ops_fingerprint,
     change_set_dedup_key,
     describe_operation,
+    is_transaction_change_set,
     preview_change_set,
     undo_change_set,
     validate_change_set_payload,
@@ -27,9 +32,11 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import ImportPreview, IngestionError
 from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
 from chavanni.core.ingest.pipeline.commit import _import_transaction, prepare_commit
+from chavanni.core.ingest.pipeline.common import _detail_dict
 from chavanni.core.ingest.pipeline.preview import preview_statement
 from chavanni.core.ingest.pipeline.undo import reverse_import_in_transaction
 from chavanni.core.ledger.cache import instruments_fingerprint, ledger_fingerprint
+from chavanni.core.ledger.mutations import ShortfallRequiredError, _expanded_change_deletion
 from chavanni.core.log_redaction import redact_text_keep_example
 
 MAX_REVIEW_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB
@@ -305,7 +312,12 @@ def enqueue_change_set(
     _enforce_size_limit(raw_envelope)
 
     validated = validate_change_set_payload(
-        operations=operations, evidence=evidence, choices=choices
+        operations=operations,
+        evidence=evidence,
+        choices=choices,
+        default_op="corporate_action",
+        allowed_ops=CORPORATE_ACTION_OP_KINDS,
+        max_ops=MAX_OPS_PER_OPTION,
     )
     norm_ops: list[dict[str, Any]] = validated["operations"]
     norm_evidence: list[dict[str, str]] = validated["evidence"]
@@ -544,6 +556,190 @@ def enqueue_change_set(
         )
 
 
+def enqueue_transaction_change_set(
+    conn: sqlite3.Connection,
+    *,
+    changes: Any,
+    producer: str,
+    producer_label: str,
+    evidence: Any = None,
+    retry_key: str | None = None,
+    title: str | None = None,
+    allowed_pan_ids: Sequence[str] | None = None,
+    token_id: int | None = None,
+) -> SubmissionReceipt:
+    """Validate, authorize (zero-oracle), and queue a transaction edit/delete change set."""
+    clean_retry = _clean_retry_key(retry_key)
+    raw_envelope = {"changes": changes, "evidence": evidence}
+    _enforce_size_limit(raw_envelope)
+
+    validated = validate_change_set_payload(
+        operations=changes,
+        evidence=evidence,
+        choices=None,
+        default_op="",
+        allowed_ops=TRANSACTION_OP_KINDS,
+        max_ops=MAX_BULK_CHANGE_ROWS,
+    )
+    norm_ops: list[dict[str, Any]] = validated["operations"]
+    norm_evidence: list[dict[str, str]] = validated["evidence"]
+    options: list[dict[str, Any]] = validated["options"]
+
+    # Content hash ONLY over submitted content (never incorporating resolved siblings or stored values).
+    content_sha256 = _sha256_text(_canonical_json(validated))
+
+    edit_cnt = sum(1 for o in norm_ops if o.get("op") == "transaction_edit")
+    del_cnt = sum(1 for o in norm_ops if o.get("op") == "transaction_delete")
+    parts: list[str] = []
+    if edit_cnt:
+        parts.append(f"{edit_cnt} edit{'s' if edit_cnt != 1 else ''}")
+    if del_cnt:
+        parts.append(f"{del_cnt} deletion{'s' if del_cnt != 1 else ''}")
+    summary = ", ".join(parts)
+    default_title = f"Transaction changes ({summary})"
+    clean_title = _clean_title(title, default_title)
+    now = datetime.now(UTC).isoformat()
+
+    with write_tx(conn):
+        if token_id is not None:
+            from chavanni.core.settings import recheck_mcp_token_write_permission
+
+            fresh = recheck_mcp_token_write_permission(conn, token_id, "propose")
+            if fresh is None:
+                raise PermissionError(
+                    "This MCP token is no longer active, has been paused, or lacks the "
+                    "'propose' permission."
+                )
+            allowed_pan_ids = fresh.allowed_pan_ids
+            producer_label = fresh.label
+
+        existing = _check_existing_retry(
+            conn, producer=producer, retry_key=clean_retry, content_sha256=content_sha256
+        )
+        if existing is not None:
+            return existing
+
+        allowed_pans: set[str] | None = None
+        if allowed_pan_ids is not None:
+            if allowed_pan_ids:
+                marks = ",".join("?" for _ in allowed_pan_ids)
+                allowed_pans = {
+                    str(r["pan"]).upper()
+                    for r in conn.execute(
+                        f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
+                        tuple(allowed_pan_ids),
+                    ).fetchall()
+                }
+            else:
+                allowed_pans = set()
+
+        # Zero-oracle PAN authorization: verify EVERY requested event_id BEFORE NPS expansion.
+        active_rows_by_id: dict[int, sqlite3.Row] = {}
+        for op in norm_ops:
+            eid = int(op["event_id"])
+            row = conn.execute(
+                """
+                SELECT le.*, a.owner_pan
+                FROM ledger_events le
+                JOIN accounts a ON a.id = le.account_id
+                WHERE le.id = ?
+                  AND le.event_type != 'REVERSAL'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                """,
+                (eid,),
+            ).fetchone()
+            if row is None:
+                raise ReviewQueueError(f"Transaction #{eid} not found.")
+            if allowed_pans is not None:
+                owner = str(row["owner_pan"]).upper() if row["owner_pan"] else None
+                if owner is None or owner not in allowed_pans:
+                    raise ReviewQueueError(f"Transaction #{eid} not found.")
+            active_rows_by_id[eid] = row
+
+        # Freeze authorized NPS scheme-change sibling expansion metadata.
+        frozen_nps_expansions: dict[str, dict[str, Any]] = {}
+        for op in norm_ops:
+            if op.get("op") != "transaction_delete":
+                continue
+            eid = int(op["event_id"])
+            row = active_rows_by_id[eid]
+            detail = _detail_dict(row["detail"])
+            if detail.get("nps_scheme_change") and detail.get("change_id"):
+                cid = str(detail["change_id"]).strip()
+                exp_rows, _ = _expanded_change_deletion(conn, [eid])
+                if not exp_rows:
+                    raise ReviewQueueError(f"Transaction #{eid} not found.")
+                for sib in exp_rows:
+                    if allowed_pans is not None:
+                        sib_owner = str(sib["owner_pan"]).upper() if sib["owner_pan"] else None
+                        if sib_owner is None or sib_owner not in allowed_pans:
+                            # Zero-oracle: reject using ONLY caller-supplied event_id!
+                            raise ReviewQueueError(f"Transaction #{eid} not found.")
+                sib_ids = sorted(int(r["id"]) for r in exp_rows if int(r["id"]) != eid)
+                frozen_nps_expansions[str(eid)] = {
+                    "change_id": cid,
+                    "sibling_ids": sib_ids,
+                }
+
+        ops_fp = canonical_ops_fingerprint(norm_ops)
+        for opt in options:
+            opt["ops_fingerprint"] = ops_fp
+            opt.setdefault("producer_label", producer_label)
+        source_entry = {
+            "producer": producer,
+            "producer_label": producer_label,
+            "submitted_at": now,
+            "content_sha256": content_sha256,
+            "ops_fingerprint": ops_fp,
+            "evidence": norm_evidence,
+        }
+        payload = {
+            "operations": norm_ops,
+            "evidence": norm_evidence,
+            "options": options,
+            "change_set_kind": "transaction",
+            "frozen_nps_expansions": frozen_nps_expansions,
+        }
+        cur = conn.execute(
+            """
+            INSERT INTO review_items (
+                kind, state, producer, producer_label, title, summary, content_sha256,
+                payload_json, dedup_key, sources_json, owner_choices_json,
+                preview_revision, applied_result_json, error, created_at, updated_at, resolved_at
+            ) VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, NULL, ?, '{}', NULL, NULL, NULL, ?, ?, NULL)
+            """,
+            (
+                "change_set",
+                producer,
+                producer_label,
+                clean_title,
+                summary,
+                content_sha256,
+                _canonical_json(payload),
+                _canonical_json([source_entry]),
+                now,
+                now,
+            ),
+        )
+        item_id = int(cur.lastrowid)
+        sub_cur = conn.execute(
+            """
+            INSERT INTO review_submissions (
+                review_item_id, producer, producer_label, retry_key, content_sha256, status, submitted_at
+            ) VALUES (?, ?, ?, ?, ?, 'queued', ?)
+            """,
+            (item_id, producer, producer_label, clean_retry, content_sha256, now),
+        )
+        return SubmissionReceipt(
+            submission_id=int(sub_cur.lastrowid),
+            state="queued",
+            deduplicated=False,
+        )
+
+
 def compute_preview_revision(
     conn: sqlite3.Connection,
     *,
@@ -579,9 +775,20 @@ def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
     payload = json.loads(row["payload_json"])
     sources = json.loads(row["sources_json"] or "[]")
     applied = json.loads(row["applied_result_json"]) if row["applied_result_json"] else None
+    change_set_kind: str | None = None
+    if row["kind"] == "change_set":
+        change_set_kind = str(
+            payload.get("change_set_kind")
+            or (
+                "transaction"
+                if is_transaction_change_set(payload.get("operations") or [])
+                else "corporate_action"
+            )
+        )
     return {
         "id": int(row["id"]),
         "kind": str(row["kind"]),
+        "change_set_kind": change_set_kind,
         "state": str(row["state"]),
         "producer": str(row["producer"]),
         "producer_label": str(row["producer_label"]),
@@ -683,6 +890,46 @@ def _normalize_owner_choices(
         selected = str(merged.get("selected_option_id") or "")
         if selected not in valid_ids and valid_ids:
             selected = valid_ids[0]
+        chosen_opt = next((o for o in options if str(o["id"]) == selected), options[0] if options else None)
+        ops = (chosen_opt or {}).get("operations") or payload.get("operations") or []
+        if is_transaction_change_set(ops):
+            raw_excl = merged.get("excluded_indices")
+            if raw_excl is None:
+                norm_excl: list[int] = []
+            elif isinstance(raw_excl, list):
+                norm_set: set[int] = set()
+                for item in raw_excl:
+                    if isinstance(item, bool) or not isinstance(item, int):
+                        raise ReviewQueueError("excluded_indices must be an array of integers.")
+                    if item < 0 or item >= len(ops):
+                        raise ReviewQueueError(
+                            f"excluded_indices contains out-of-range index {item}."
+                        )
+                    norm_set.add(item)
+                norm_excl = sorted(norm_set)
+            else:
+                raise ReviewQueueError("excluded_indices must be an array of integers.")
+
+            prev_excl_raw = existing.get("excluded_indices") or []
+            prev_excl = sorted(
+                {int(i) for i in prev_excl_raw if isinstance(i, int) and not isinstance(i, bool)}
+            )
+            if norm_excl != prev_excl:
+                confirm_shortfall = False
+                confirmed_sig = ""
+            else:
+                confirm_shortfall = bool(merged.get("confirm_shortfall", False))
+                confirmed_sig = (
+                    str(merged.get("confirmed_shortfalls_signature") or "")
+                    if confirm_shortfall
+                    else ""
+                )
+            return {
+                "selected_option_id": selected,
+                "excluded_indices": norm_excl,
+                "confirm_shortfall": confirm_shortfall,
+                "confirmed_shortfalls_signature": confirmed_sig,
+            }
         return {"selected_option_id": selected}
     # Statement choices: keep only stable keys (never ephemeral per-process masked keys).
     out: dict[str, Any] = {}
@@ -742,53 +989,86 @@ def preview_review_item(
     as_of: date | None = None,
     data_mode_generation: str = "real",
 ) -> dict[str, Any]:
-    """Build a fresh preview for a pending review item and persist its `preview_revision` + choices."""
-    row = _get_item_row(conn, item_id)
-    if str(row["state"]) != "pending":
-        raise ReviewConflictError(
-            f"Review item #{item_id} is '{row['state']}' and cannot be previewed.",
-            code="invalid_state",
-        )
-    kind = str(row["kind"])
-    payload = json.loads(row["payload_json"])
-    existing_choices_json = str(row["owner_choices_json"] or "{}")
-    existing_choices = json.loads(existing_choices_json)
-    stable_choices = _normalize_owner_choices(kind, existing_choices, owner_choices, payload)
+    """Build a fresh preview for a pending review item and persist its `preview_revision` + choices.
+
+    For change sets, baseline reads, SAVEPOINT simulation, `preview_revision`, and choice
+    persistence run inside ONE outer transaction so the preview can never describe a different
+    ledger than its `preview_revision`.
+    """
     effective_as_of = as_of or today_ist()
 
-    result: dict[str, Any] = {
-        "item_id": item_id,
-        "kind": kind,
-        "state": str(row["state"]),
-        "owner_choices": stable_choices,
-    }
+    with write_tx(conn):
+        row = _get_item_row(conn, item_id)
+        if str(row["state"]) != "pending":
+            raise ReviewConflictError(
+                f"Review item #{item_id} is '{row['state']}' and cannot be previewed.",
+                code="invalid_state",
+            )
+        kind = str(row["kind"])
+        payload = json.loads(row["payload_json"])
+        existing_choices_json = str(row["owner_choices_json"] or "{}")
+        existing_choices = json.loads(existing_choices_json)
+        stable_choices = _normalize_owner_choices(kind, existing_choices, owner_choices, payload)
 
-    if kind == "statement":
-        imp_preview, _raw = _build_statement_preview(conn, payload, stable_choices)
-        result["statement_preview"] = imp_preview
-        result["out_of_scope_pan"] = bool(payload.get("out_of_scope_pan", False))
-        result["transcribed_by_agent"] = bool(payload.get("transcribed_by_agent", True))
-    else:
-        options = payload.get("options") or []
-        selected_id = stable_choices.get("selected_option_id")
-        chosen = next((o for o in options if o["id"] == selected_id), options[0])
-        cs_preview = preview_change_set(conn, chosen["operations"], as_of=effective_as_of)
-        result["change_set_preview"] = cs_preview
-        result["selected_option_id"] = chosen["id"]
+        result: dict[str, Any] = {
+            "item_id": item_id,
+            "kind": kind,
+            "state": str(row["state"]),
+            "owner_choices": stable_choices,
+        }
 
-    rev = compute_preview_revision(
-        conn,
-        item_id=item_id,
-        content_sha256=str(row["content_sha256"]),
-        sources_json=str(row["sources_json"] or "[]"),
-        owner_choices=stable_choices,
-        as_of=effective_as_of,
-        data_mode_generation=data_mode_generation,
-    )
-    new_choices_json = _canonical_json(stable_choices)
-    choices_changed = new_choices_json != _canonical_json(existing_choices)
-    if choices_changed or row["preview_revision"] != rev:
-        with write_tx(conn):
+        if kind == "statement":
+            imp_preview, _raw = _build_statement_preview(conn, payload, stable_choices)
+            result["statement_preview"] = imp_preview
+            result["out_of_scope_pan"] = bool(payload.get("out_of_scope_pan", False))
+            result["transcribed_by_agent"] = bool(payload.get("transcribed_by_agent", True))
+        else:
+            options = payload.get("options") or []
+            selected_id = stable_choices.get("selected_option_id")
+            chosen = next((o for o in options if o["id"] == selected_id), options[0])
+            ops = chosen["operations"]
+            is_txn = is_transaction_change_set(ops)
+            cs_preview = preview_change_set(
+                conn,
+                ops,
+                as_of=effective_as_of,
+                excluded_indices=stable_choices.get("excluded_indices") or (),
+                confirm_shortfall=bool(stable_choices.get("confirm_shortfall", False)),
+                frozen_nps_expansions=payload.get("frozen_nps_expansions") or {},
+            )
+            if is_txn:
+                sim_sig = str(cs_preview.get("shortfalls_signature") or "")
+                req_conf = bool(cs_preview.get("requires_shortfall_confirmation"))
+                if stable_choices.get("confirm_shortfall"):
+                    prev_sig = str(stable_choices.get("confirmed_shortfalls_signature") or "")
+                    if not req_conf:
+                        stable_choices["confirm_shortfall"] = False
+                        stable_choices["confirmed_shortfalls_signature"] = ""
+                    elif prev_sig and prev_sig != sim_sig:
+                        # Shortfalls changed since consent: reset confirmation!
+                        stable_choices["confirm_shortfall"] = False
+                        stable_choices["confirmed_shortfalls_signature"] = ""
+                        cs_preview["can_apply"] = False
+                    else:
+                        stable_choices["confirmed_shortfalls_signature"] = sim_sig
+                else:
+                    stable_choices["confirmed_shortfalls_signature"] = ""
+                result["owner_choices"] = stable_choices
+            result["change_set_preview"] = cs_preview
+            result["selected_option_id"] = chosen["id"]
+
+        rev = compute_preview_revision(
+            conn,
+            item_id=item_id,
+            content_sha256=str(row["content_sha256"]),
+            sources_json=str(row["sources_json"] or "[]"),
+            owner_choices=stable_choices,
+            as_of=effective_as_of,
+            data_mode_generation=data_mode_generation,
+        )
+        new_choices_json = _canonical_json(stable_choices)
+        choices_changed = new_choices_json != _canonical_json(existing_choices)
+        if choices_changed or row["preview_revision"] != rev:
             if choices_changed:
                 conn.execute(
                     """
@@ -916,7 +1196,23 @@ def approve_review_item(
             options = payload.get("options") or []
             selected_id = stable_choices.get("selected_option_id")
             chosen = next((o for o in options if o["id"] == selected_id), options[0])
-            applied_result = apply_change_set(conn, chosen["operations"])
+            try:
+                applied_result = apply_change_set(
+                    conn,
+                    chosen["operations"],
+                    excluded_indices=stable_choices.get("excluded_indices") or (),
+                    confirm_shortfall=bool(stable_choices.get("confirm_shortfall", False)),
+                    expected_shortfalls_signature=(
+                        str(stable_choices.get("confirmed_shortfalls_signature") or "")
+                        if stable_choices.get("confirm_shortfall")
+                        else None
+                    ),
+                    frozen_nps_expansions=payload.get("frozen_nps_expansions") or {},
+                    review_item_id=item_id,
+                    producer_label=str(row["producer_label"]),
+                )
+            except ShortfallRequiredError as exc:
+                raise ReviewConflictError(str(exc), code="shortfall_required") from exc
             applied_result["selected_option_id"] = chosen["id"]
 
         conn.execute(

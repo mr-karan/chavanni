@@ -44,7 +44,7 @@ Chavanni exposes 13 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_holdings` | Current holdings with quality flags |
 | `get_unmatched_sales` | Sales needing cost, date, price, or earlier purchase |
 | `get_lots` | Open FIFO lots with cost and purchase-date quality |
-| `list_events` | Ledger events in scope |
+| `list_events` | Ledger events in scope (includes both rounded display values and exact stored `exact_quantity`, `exact_price`, `exact_amount`, `exact_fees`, `instrument_kind`, `cost_known`, `acquired_known`, `acquired_on`, EPF/NPS detail amounts, and NPS flags) |
 | `get_reconcile_status` | Statement reconciliation comparisons |
 | `get_job_status` | Recent feed/job status (no PAN data; available to any valid token) |
 | `get_realized_gains` | Realized gains for a PAN and financial year |
@@ -61,12 +61,13 @@ AI agents can never mutate your ledger directly. Write tools only queue items in
 | `get_statement_schema` | `read` or `submit` | Returns the machine-readable `statement-v1` JSON Schema and 4 runnable examples (equity/MF, EPF, PPF, NPS). |
 | `submit_statement` | `submit` | Validates and queues a `statement-v1` JSON payload (up to 5 MiB; decimal strings only; supports explicit closing `snapshots`). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
 | `propose_corporate_action` | `propose` | Validates and queues one or more corporate actions (`SPLIT`, `BONUS`, `DEMERGER`, `MERGER`, `ISIN_CHANGE`, including multi-op sets like `SPLIT` + `ISIN_CHANGE` and optional `evidence` / `choices`). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
+| `propose_transaction_changes` | `propose` | Validates and queues up to **200** bulk transaction edits (`"transaction_edit"`) or deletions (`"transaction_delete"`). Each entry requires `event_id` and `expected` (`event_type`, `trade_date`, `quantity`, `price`, `amount`, `fees` from `list_events` `exact_*` fields); edits include a non-empty `changes` subset of the 12 editable fields (`""` or `null` clears clearable fields). Returns an opaque `{submission_id, state: "queued", deduplicated}` receipt. |
 
 ### Permission presets & restore safety
 
 - **`read_only`** (`read`): query portfolio data only. Note: any token with `read` can send portfolio figures to whatever external AI provider your client uses.
 - **`submit_only`** (`submit`): can call `get_statement_schema` and `submit_statement`, without being able to read your portfolio.
-- **`ai_agent`** (`read`, `submit`, `propose`): full assistant workflow — reads your portfolio, submits transcribed statements, and proposes corporate actions. Every write waits in **Inbox → To review**.
+- **`ai_agent`** (`read`, `submit`, `propose`): full assistant workflow — reads your portfolio, submits transcribed statements, and proposes corporate actions or bulk transaction edits and deletions. Every write waits in **Inbox → To review**.
 - **Restore auto-pause:** whenever you restore a SQLite or encrypted full backup (via CLI `chavanni restore` or Settings), Chavanni automatically pauses every active MCP token that has `submit` or `propose` permission so agents don't replay stale proposals against a restored database. Read-only tokens remain active. Paused tokens return HTTP `403` until you resume them in **Settings → Connected apps & AI** or via `chavanni mcp-token resume <id>`.
 
 ### stdio vs HTTP
@@ -83,3 +84,6 @@ Token management is in **Settings → Connected apps & AI** or via `chavanni mcp
   > Call `get_statement_schema` on Chavanni, transcribe this PDF/CSV into a valid `statement-v1` JSON object (using decimal strings for all amounts, quantities, prices, and closing-balance `snapshots`), and submit it with `submit_statement` using a deterministic `retry_key`.
 - **Propose a corporate action with evidence:**
   > Check my holdings via `get_holdings` and `get_reconcile_status`. If a stock split or ISIN change explains a unit mismatch, call `propose_corporate_action` with the exact ratio, ex-date, and exchange announcement URL/quote so I can review the before/after impact in Inbox.
+
+- **Bulk transaction fixes or duplicate cleanup (via `propose_transaction_changes`)**:
+  > List my FY 2024-25 equity trades via `list_events`. For every trade missing brokerage fees, match it against my contract note and call `propose_transaction_changes` with `op: "transaction_edit"`, exact `expected` values from `exact_*`, and the updated `fees` so I can review each diff, untick any row I want to skip, and approve or undo the whole batch in Inbox.

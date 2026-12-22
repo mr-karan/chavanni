@@ -198,6 +198,7 @@ def test_there_are_exactly_the_thirteen_tools(env) -> None:
         "get_statement_schema",
         "submit_statement",
         "propose_corporate_action",
+        "propose_transaction_changes",
     }
 
 

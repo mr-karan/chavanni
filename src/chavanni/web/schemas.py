@@ -2923,6 +2923,7 @@ class ReviewOptionDto(BaseModel):
 class ReviewItemSummaryDto(BaseModel):
     id: int
     kind: str
+    change_set_kind: str | None = None
     state: str
     producer: str
     producer_label: str
@@ -2954,12 +2955,73 @@ class ReviewItemDetailDto(ReviewItemSummaryDto):
     filename: str | None = None
 
 
+class ReviewFieldDiffDto(BaseModel):
+    field: str
+    before: str
+    after: str
+    derived: bool = False
+
+
+class ReviewShortfallDto(BaseModel):
+    instrument_id: int
+    instrument_name: str
+    account_id: int
+    account_label: str
+    trade_date: str
+    units_short: str
+
+
+class ReviewGainsImpactDto(BaseModel):
+    fy: str
+    owner_pan_masked: str
+    before_realized_gain: str
+    after_realized_gain: str
+    delta_realized_gain: str
+    before_estimated_tax: str
+    after_estimated_tax: str
+    delta_estimated_tax: str
+    before_excluded_sales_count: int = 0
+    after_excluded_sales_count: int = 0
+    totals_complete: bool = True
+    estimate_note: str | None = None
+
+
+class ReviewOverallImpactDto(BaseModel):
+    holdings_affected: int = 0
+    before_cost: str = "0.00"
+    after_cost: str = "0.00"
+    delta_cost: str = "0.00"
+    before_realized_gain: str = "0.00"
+    after_realized_gain: str = "0.00"
+    delta_realized_gain: str = "0.00"
+    before_estimated_tax: str = "0.00"
+    after_estimated_tax: str = "0.00"
+    delta_estimated_tax: str = "0.00"
+    affected_fys: list[str] = Field(default_factory=list)
+    has_incomplete_gains: bool = False
+
+
 class ReviewChangeSetOpEffectDto(BaseModel):
     index: int
+    op: str = "corporate_action"
     action_kind: str
+    event_id: int | None = None
     description: str
     status: str
     message: str
+    trade_date: str | None = None
+    event_type: str | None = None
+    instrument_id: int | None = None
+    instrument_name: str | None = None
+    instrument_kind: str | None = None
+    account_label: str | None = None
+    owner_pan_masked: str | None = None
+    reason: str | None = None
+    excluded: bool = False
+    linked_group_id: str | None = None
+    linked_event_ids: list[int] = Field(default_factory=list)
+    current_values: dict[str, Any] | None = None
+    field_diffs: list[ReviewFieldDiffDto] = Field(default_factory=list)
 
 
 class ReviewAccountImpactDto(BaseModel):
@@ -2969,11 +3031,15 @@ class ReviewAccountImpactDto(BaseModel):
     instrument_id: int
     instrument_name: str
     isin: str | None = None
+    impact_kind: str = "units"
     before_units: str
     after_units: str
     delta_units: str
     before_cost: str
     after_cost: str
+    before_value: str | None = None
+    after_value: str | None = None
+    delta_value: str | None = None
 
 
 class ReviewChangeSetPreviewDto(BaseModel):
@@ -2983,6 +3049,14 @@ class ReviewChangeSetPreviewDto(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     operations: list[ReviewChangeSetOpEffectDto] = Field(default_factory=list)
     account_impacts: list[ReviewAccountImpactDto] = Field(default_factory=list)
+    gains_impacts: list[ReviewGainsImpactDto] = Field(default_factory=list)
+    overall_impact: ReviewOverallImpactDto | None = None
+    shortfalls: list[ReviewShortfallDto] = Field(default_factory=list)
+    shortfall_message: str | None = None
+    requires_shortfall_confirmation: bool = False
+    shortfalls_signature: str = ""
+    selected_count: int = 0
+    stale_count: int = 0
 
 
 class ReviewStatementUnconfirmedAccountDto(BaseModel):

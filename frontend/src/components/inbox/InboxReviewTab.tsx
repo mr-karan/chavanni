@@ -22,6 +22,32 @@ type ReviewItemSummaryDto = components["schemas"]["ReviewItemSummaryDto"];
 type ReviewItemListResponse = components["schemas"]["ReviewItemListResponse"];
 type ReviewItemDetailDto = components["schemas"]["ReviewItemDetailDto"];
 type ReviewPreviewResponse = components["schemas"]["ReviewPreviewResponse"];
+type ReviewChangeSetOpEffectDto = components["schemas"]["ReviewChangeSetOpEffectDto"];
+
+function opStatusBadge(status: string): { label: string; cls: string } {
+  if (status === "ready") {
+    return {
+      label: "Ready",
+      cls: "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]",
+    };
+  }
+  if (status === "stale") {
+    return {
+      label: "Changed since proposed",
+      cls: "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]",
+    };
+  }
+  if (status === "blocked") {
+    return {
+      label: "Blocked",
+      cls: "border-[var(--cv-loss)]/50 bg-[var(--cv-loss-soft)] text-[var(--cv-loss)]",
+    };
+  }
+  return {
+    label: "Skipped",
+    cls: "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]",
+  };
+}
 
 function stateBadgeClass(state: string): string {
   if (state === "pending") {
@@ -131,6 +157,7 @@ export const InboxReviewTab: React.FC<{
 
   const refreshPreview = async (nextChoices?: Record<string, unknown>) => {
     if (!detail) return;
+    const reqId = ++detailReqSeqRef.current;
     const choices = nextChoices ?? ownerChoices;
     setBusyAction("preview");
     setError(null);
@@ -141,12 +168,16 @@ export const InboxReviewTab: React.FC<{
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ owner_choices: choices }),
       });
+      if (detailReqSeqRef.current !== reqId) return;
       setPreview(p);
       setOwnerChoices((p.owner_choices as Record<string, unknown>) ?? choices);
     } catch (err) {
+      if (detailReqSeqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : "Failed to refresh preview.");
     } finally {
-      setBusyAction(null);
+      if (detailReqSeqRef.current === reqId) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -254,6 +285,71 @@ export const InboxReviewTab: React.FC<{
 
   const stmtPrev = preview?.statement_preview ?? null;
   const csPrev = preview?.change_set_preview ?? null;
+  const csOps: ReviewChangeSetOpEffectDto[] = csPrev?.operations ?? [];
+  const isTxnChangeSet =
+    detail?.change_set_kind === "transaction" ||
+    csOps.some((o) => o.op === "transaction_edit" || o.op === "transaction_delete");
+  const editOps = csOps.filter((o) => o.op === "transaction_edit");
+  const deleteOps = csOps.filter((o) => o.op === "transaction_delete");
+
+  const excludedIndices: number[] = Array.isArray(ownerChoices.excluded_indices)
+    ? (ownerChoices.excluded_indices as number[])
+    : [];
+  const excludedSet = new Set(excludedIndices);
+
+  const toggleOpIndex = (op: ReviewChangeSetOpEffectDto) => {
+    if (!detail || detail.state !== "pending") return;
+    const nextSet = new Set(excludedSet);
+    const shouldExclude = !nextSet.has(op.index);
+    const indicesToToggle = [op.index];
+    if (op.linked_group_id) {
+      for (const peer of csOps) {
+        if (peer.linked_group_id === op.linked_group_id && peer.index !== op.index) {
+          indicesToToggle.push(peer.index);
+        }
+      }
+    }
+    for (const idx of indicesToToggle) {
+      if (shouldExclude) {
+        nextSet.add(idx);
+      } else {
+        nextSet.delete(idx);
+      }
+    }
+    const nextChoices: Record<string, unknown> = {
+      ...ownerChoices,
+      excluded_indices: Array.from(nextSet).sort((a, b) => a - b),
+      confirm_shortfall: false,
+      confirmed_shortfalls_signature: "",
+    };
+    setOwnerChoices(nextChoices);
+    void refreshPreview(nextChoices);
+  };
+
+  const untickAllStaleRows = () => {
+    if (!detail || detail.state !== "pending") return;
+    const nextSet = new Set(excludedSet);
+    for (const op of csOps) {
+      if (op.status === "stale") {
+        nextSet.add(op.index);
+        if (op.linked_group_id) {
+          for (const peer of csOps) {
+            if (peer.linked_group_id === op.linked_group_id) {
+              nextSet.add(peer.index);
+            }
+          }
+        }
+      }
+    }
+    const nextChoices: Record<string, unknown> = {
+      ...ownerChoices,
+      excluded_indices: Array.from(nextSet).sort((a, b) => a - b),
+      confirm_shortfall: false,
+      confirmed_shortfalls_signature: "",
+    };
+    setOwnerChoices(nextChoices);
+    void refreshPreview(nextChoices);
+  };
 
   const panConfirmations =
     (ownerChoices.pan_confirmations as Record<string, string> | undefined) ?? {};
@@ -296,8 +392,9 @@ export const InboxReviewTab: React.FC<{
         <div className="cv-card p-6 text-center space-y-2">
           <p className="text-[14px] font-semibold">Nothing waiting for review</p>
           <p className="text-[12.5px] text-[var(--cv-ink-muted)] max-w-lg mx-auto">
-            Statements and corporate action proposals submitted by connected AI assistants appear
-            here so you can inspect the exact impact before anything touches your ledger.
+            Statements, corporate action proposals, and bulk transaction edits or deletions
+            submitted by connected AI assistants appear here so you can inspect the exact impact
+            before anything touches your ledger.
           </p>
         </div>
       ) : (
@@ -332,7 +429,11 @@ export const InboxReviewTab: React.FC<{
                           <span
                             className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded-[2px] border font-semibold ${stateBadgeClass(it.state)}`}
                           >
-                            {it.kind === "statement" ? "Statement" : "Change set"}
+                            {it.kind === "statement"
+                              ? "Statement"
+                              : it.change_set_kind === "transaction"
+                                ? "Transactions"
+                                : "Change set"}
                           </span>
                         </div>
                         <div className="mt-1 text-[11.5px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -595,6 +696,23 @@ export const InboxReviewTab: React.FC<{
                   </div>
                 )}
 
+                {/* Resolved summary for transaction change sets */}
+                {detail.state !== "pending" &&
+                  detail.kind === "change_set" &&
+                  detail.change_set_kind === "transaction" &&
+                  detail.applied_result && (
+                    <div className="p-3 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12.5px] space-y-1">
+                      <div className="font-semibold">
+                        Batch outcome (proposed by {detail.producer_label})
+                      </div>
+                      <div className="text-[var(--cv-ink-muted)]">
+                        Edited {String(detail.applied_result.edited_count ?? 0)} · Deleted{" "}
+                        {String(detail.applied_result.deleted_count ?? 0)} · Skipped{" "}
+                        {String(detail.applied_result.skipped_count ?? 0)}
+                      </div>
+                    </div>
+                  )}
+
                 {/* Change-set preview */}
                 {csPrev && (
                   <div className="space-y-4">
@@ -616,30 +734,407 @@ export const InboxReviewTab: React.FC<{
                       </div>
                     )}
 
-                    <div className="space-y-1.5">
-                      <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]">
-                        Proposed operations ({(csPrev.operations ?? []).length})
-                      </h3>
-                      <ul className="space-y-1.5 text-[12.5px]">
-                        {(csPrev.operations ?? []).map((op) => (
-                          <li
-                            key={op.index}
-                            className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <span className="font-medium">{op.description}</span>
-                            <span
-                              className={`text-[11px] font-semibold ${
-                                op.status === "ready"
-                                  ? "text-[var(--cv-gain)]"
-                                  : "text-[var(--cv-loss)]"
-                              }`}
-                            >
-                              {op.message}
+                    {/* Overall impact KPI strip */}
+                    {csPrev.overall_impact && (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+                          <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                            <div className="text-[10px] uppercase text-[var(--cv-ink-muted)]">
+                              Holdings affected
+                            </div>
+                            <div className="text-[16px] font-semibold">
+                              {csPrev.overall_impact.holdings_affected}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                            <div className="text-[10px] uppercase text-[var(--cv-ink-muted)]">
+                              Cost basis
+                            </div>
+                            <div className="text-[12.5px] font-semibold">
+                              <Money value={csPrev.overall_impact.before_cost} privacy={privacy} /> →{" "}
+                              <Money value={csPrev.overall_impact.after_cost} privacy={privacy} />
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                            <div className="text-[10px] uppercase text-[var(--cv-ink-muted)]">
+                              Realized gains
+                            </div>
+                            <div className="text-[12.5px] font-semibold">
+                              <Money
+                                value={csPrev.overall_impact.before_realized_gain}
+                                privacy={privacy}
+                              />{" "}
+                              →{" "}
+                              <Money
+                                value={csPrev.overall_impact.after_realized_gain}
+                                privacy={privacy}
+                              />
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                            <div className="text-[10px] uppercase text-[var(--cv-ink-muted)]">
+                              Estimated tax
+                            </div>
+                            <div className="text-[12.5px] font-semibold">
+                              <Money
+                                value={csPrev.overall_impact.before_estimated_tax}
+                                privacy={privacy}
+                              />{" "}
+                              →{" "}
+                              <Money
+                                value={csPrev.overall_impact.after_estimated_tax}
+                                privacy={privacy}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                        {csPrev.overall_impact.has_incomplete_gains && (
+                          <p className="text-[11.5px] text-[var(--cv-warning)]">
+                            Some disposals in affected FYs are incomplete (missing cost, purchase
+                            date, or unmatched units), so realized gain and tax totals are partial
+                            estimates.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Shortfall warning banner + explicit consent */}
+                    {csPrev.requires_shortfall_confirmation && (
+                      <div
+                        role="alert"
+                        className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12.5px] space-y-2"
+                      >
+                        <div className="flex items-start gap-2 font-medium text-[var(--cv-warning)]">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>
+                            {csPrev.shortfall_message ||
+                              "Applying these changes creates a unit shortfall on one or more disposals."}
+                          </span>
+                        </div>
+                        {(csPrev.shortfalls ?? []).length > 0 && (
+                          <ul className="pl-6 list-disc text-[12px] space-y-0.5">
+                            {(csPrev.shortfalls ?? []).map((sf, idx) => (
+                              <li key={idx}>
+                                {sf.trade_date} · {sf.instrument_name} ({sf.account_label}):{" "}
+                                <span className="font-mono-code font-semibold">
+                                  {sf.units_short}
+                                </span>{" "}
+                                units short
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <label className="flex items-center gap-2 pt-1 cursor-pointer font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(ownerChoices.confirm_shortfall)}
+                            disabled={busyAction !== null}
+                            onChange={(e) => {
+                              const nextChoices: Record<string, unknown> = {
+                                ...ownerChoices,
+                                confirm_shortfall: e.target.checked,
+                                confirmed_shortfalls_signature: e.target.checked
+                                  ? csPrev.shortfalls_signature || ""
+                                  : "",
+                              };
+                              setOwnerChoices(nextChoices);
+                              void refreshPreview(nextChoices);
+                            }}
+                          />
+                          <span>Confirm unit shortfall and apply anyway</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Transaction change-set sections (Proposed edits & Proposed deletions) */}
+                    {isTxnChangeSet ? (
+                      <div className="space-y-4">
+                        {(csPrev.stale_count ?? 0) > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px]">
+                            <span>
+                              {csPrev.stale_count} transaction
+                              {csPrev.stale_count === 1 ? "" : "s"} changed since proposed.
                             </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={untickAllStaleRows}
+                              className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-warning)] font-semibold text-[12px] hover:bg-[var(--cv-surface)] disabled:opacity-50"
+                            >
+                              Untick all changed rows
+                            </button>
+                          </div>
+                        )}
+
+                        {editOps.length > 0 && (
+                          <section aria-label="Proposed edits" className="space-y-1.5">
+                            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]">
+                              Proposed edits ({editOps.length})
+                            </h3>
+                            <ul className="space-y-2">
+                              {editOps.map((op) => {
+                                const badge = opStatusBadge(op.status);
+                                const checked = !excludedSet.has(op.index);
+                                return (
+                                  <li
+                                    key={op.index}
+                                    className="p-3 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-1.5 text-[12.5px]"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <label className="flex items-start gap-2 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Include edit for transaction #${op.event_id}`}
+                                          checked={checked}
+                                          disabled={detail.state !== "pending" || busyAction !== null}
+                                          onChange={() => toggleOpIndex(op)}
+                                          className="mt-0.5"
+                                        />
+                                        <div>
+                                          <div className="font-semibold">
+                                            <span className="font-mono-code">#{op.event_id}</span>{" "}
+                                            · {op.trade_date} ·{" "}
+                                            <span className="font-mono-code">{op.event_type}</span>{" "}
+                                            · {op.instrument_name || "Transaction"}
+                                          </div>
+                                          {op.account_label && (
+                                            <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                                              {op.account_label}
+                                              {op.owner_pan_masked && (
+                                                <>
+                                                  {" · "}
+                                                  <PanText
+                                                    pan={op.owner_pan_masked}
+                                                    privacy={privacy}
+                                                  />
+                                                </>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </label>
+                                      <span
+                                        className={`shrink-0 px-2 py-0.5 text-[10.5px] rounded-[2px] border font-semibold ${badge.cls}`}
+                                      >
+                                        {badge.label}
+                                      </span>
+                                    </div>
+                                    {(op.field_diffs ?? []).length > 0 && (
+                                      <div className="pl-6 flex flex-wrap gap-2 text-[12px]">
+                                        {(op.field_diffs ?? []).map((d, di) => (
+                                          <span
+                                            key={di}
+                                            className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-bg)] font-mono-code"
+                                          >
+                                            <span className="text-[var(--cv-ink-muted)]">
+                                              {d.field}:
+                                            </span>{" "}
+                                            <span className="line-through text-[var(--cv-ink-muted)]">
+                                              {d.before || "—"}
+                                            </span>{" "}
+                                            →{" "}
+                                            <span className="font-semibold text-[var(--cv-ink)]">
+                                              {d.after || "—"}
+                                            </span>
+                                            {d.derived && (
+                                              <span className="ml-1 text-[10px] text-[var(--cv-ink-muted)]">
+                                                (derived)
+                                              </span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {op.reason && (
+                                      <p className="pl-6 text-[11.5px] text-[var(--cv-ink-muted)]">
+                                        Reason: {op.reason}
+                                      </p>
+                                    )}
+                                    {op.status !== "ready" && op.status !== "skipped" && (
+                                      <p className="pl-6 text-[11.5px] text-[var(--cv-loss)]">
+                                        {op.message}
+                                      </p>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        )}
+
+                        {deleteOps.length > 0 && (
+                          <section
+                            aria-label="Proposed deletions"
+                            className="p-3 rounded-[2px] border border-[var(--cv-loss)]/40 bg-[var(--cv-loss-soft)]/30 space-y-2"
+                          >
+                            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--cv-loss)]">
+                              Proposed deletions ({deleteOps.length})
+                            </h3>
+                            <ul className="space-y-2">
+                              {deleteOps.map((op) => {
+                                const badge = opStatusBadge(op.status);
+                                const checked = !excludedSet.has(op.index);
+                                const cur = op.current_values as Record<string, unknown> | null;
+                                return (
+                                  <li
+                                    key={op.index}
+                                    className="p-3 rounded-[2px] border border-[var(--cv-loss)]/30 bg-[var(--cv-surface)] space-y-1.5 text-[12.5px]"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <label className="flex items-start gap-2 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Include deletion for transaction #${op.event_id}`}
+                                          checked={checked}
+                                          disabled={detail.state !== "pending" || busyAction !== null}
+                                          onChange={() => toggleOpIndex(op)}
+                                          className="mt-0.5"
+                                        />
+                                        <div>
+                                          <div className="font-semibold">
+                                            <span className="font-mono-code">#{op.event_id}</span>{" "}
+                                            · {op.trade_date} ·{" "}
+                                            <span className="font-mono-code">{op.event_type}</span>{" "}
+                                            · {op.instrument_name || "Transaction"}
+                                          </div>
+                                          {op.account_label && (
+                                            <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                                              {op.account_label}
+                                              {op.owner_pan_masked && (
+                                                <>
+                                                  {" · "}
+                                                  <PanText
+                                                    pan={op.owner_pan_masked}
+                                                    privacy={privacy}
+                                                  />
+                                                </>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </label>
+                                      <span
+                                        className={`shrink-0 px-2 py-0.5 text-[10.5px] rounded-[2px] border font-semibold ${badge.cls}`}
+                                      >
+                                        {badge.label}
+                                      </span>
+                                    </div>
+                                    {cur && (
+                                      <div className="pl-6 flex flex-wrap gap-3 text-[11.5px] font-mono-code text-[var(--cv-ink-muted)]">
+                                        <span>Qty: {String(cur.quantity ?? "0")}</span>
+                                        <span>Price: {String(cur.price ?? "0")}</span>
+                                        <span>Amount: {String(cur.amount ?? "0")}</span>
+                                        <span>Fees: {String(cur.fees ?? "0")}</span>
+                                      </div>
+                                    )}
+                                    {(op.linked_event_ids ?? []).length > 0 && (
+                                      <p className="pl-6 text-[11.5px] text-[var(--cv-warning)]">
+                                        Linked NPS scheme change: also deletes leg{" "}
+                                        {(op.linked_event_ids ?? [])
+                                          .map((id) => `#${id}`)
+                                          .join(", ")}
+                                        .
+                                      </p>
+                                    )}
+                                    {op.reason && (
+                                      <p className="pl-6 text-[11.5px] text-[var(--cv-ink-muted)]">
+                                        Reason: {op.reason}
+                                      </p>
+                                    )}
+                                    {op.status !== "ready" && op.status !== "skipped" && (
+                                      <p className="pl-6 text-[11.5px] text-[var(--cv-loss)]">
+                                        {op.message}
+                                      </p>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]">
+                          Proposed operations ({csOps.length})
+                        </h3>
+                        <ul className="space-y-1.5 text-[12.5px]">
+                          {csOps.map((op) => (
+                            <li
+                              key={op.index}
+                              className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span className="font-medium">{op.description}</span>
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  op.status === "ready"
+                                    ? "text-[var(--cv-gain)]"
+                                    : "text-[var(--cv-loss)]"
+                                }`}
+                              >
+                                {op.message}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Per-FY realized gains & estimated tax impact */}
+                    {(csPrev.gains_impacts ?? []).length > 0 && (
+                      <div className="space-y-1.5">
+                        <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]">
+                          Realized gains &amp; estimated tax impact
+                        </h3>
+                        <div
+                          className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto"
+                          tabIndex={0}
+                        >
+                          <table className="cv-ledger-table text-[12px]">
+                            <thead>
+                              <tr>
+                                <th>FY</th>
+                                <th>Owner</th>
+                                <th className="num">Before gain</th>
+                                <th className="num">After gain</th>
+                                <th className="num">Gain change</th>
+                                <th className="num">Before tax</th>
+                                <th className="num">After tax</th>
+                                <th className="num">Tax change</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(csPrev.gains_impacts ?? []).map((gi) => (
+                                <tr key={`${gi.fy}-${gi.owner_pan_masked}`}>
+                                  <td className="font-mono-code font-medium">{gi.fy}</td>
+                                  <td>
+                                    <PanText pan={gi.owner_pan_masked} privacy={privacy} />
+                                  </td>
+                                  <td className="num">
+                                    <Money value={gi.before_realized_gain} privacy={privacy} />
+                                  </td>
+                                  <td className="num font-semibold">
+                                    <Money value={gi.after_realized_gain} privacy={privacy} />
+                                  </td>
+                                  <td className="num">
+                                    <Money value={gi.delta_realized_gain} privacy={privacy} />
+                                  </td>
+                                  <td className="num">
+                                    <Money value={gi.before_estimated_tax} privacy={privacy} />
+                                  </td>
+                                  <td className="num font-semibold">
+                                    <Money value={gi.after_estimated_tax} privacy={privacy} />
+                                  </td>
+                                  <td className="num">
+                                    <Money value={gi.delta_estimated_tax} privacy={privacy} />
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
 
                     {(csPrev.account_impacts ?? []).length > 0 && (
                       <div className="space-y-1.5">
@@ -653,8 +1148,8 @@ export const InboxReviewTab: React.FC<{
                                 <th>Account</th>
                                 <th>Owner</th>
                                 <th>Instrument</th>
-                                <th className="num">Before units</th>
-                                <th className="num">After units</th>
+                                <th className="num">Before units / bal</th>
+                                <th className="num">After units / bal</th>
                                 <th className="num">Change</th>
                                 <th className="num">Before cost</th>
                                 <th className="num">After cost</th>
@@ -678,10 +1173,43 @@ export const InboxReviewTab: React.FC<{
                                         {imp.isin}
                                       </div>
                                     )}
+                                    {imp.impact_kind === "custom" &&
+                                      (imp.before_value || imp.after_value) && (
+                                        <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                          Stated value:{" "}
+                                          <Money
+                                            value={imp.before_value ?? "0.00"}
+                                            privacy={privacy}
+                                          />{" "}
+                                          →{" "}
+                                          <Money
+                                            value={imp.after_value ?? "0.00"}
+                                            privacy={privacy}
+                                          />
+                                        </div>
+                                      )}
                                   </td>
-                                  <td className="num font-mono-code">{imp.before_units}</td>
-                                  <td className="num font-mono-code font-semibold">{imp.after_units}</td>
-                                  <td className="num font-mono-code">{imp.delta_units}</td>
+                                  <td className="num font-mono-code">
+                                    {imp.impact_kind === "cash" ? (
+                                      <Money value={imp.before_units} privacy={privacy} />
+                                    ) : (
+                                      imp.before_units
+                                    )}
+                                  </td>
+                                  <td className="num font-mono-code font-semibold">
+                                    {imp.impact_kind === "cash" ? (
+                                      <Money value={imp.after_units} privacy={privacy} />
+                                    ) : (
+                                      imp.after_units
+                                    )}
+                                  </td>
+                                  <td className="num font-mono-code">
+                                    {imp.impact_kind === "cash" ? (
+                                      <Money value={imp.delta_units} privacy={privacy} />
+                                    ) : (
+                                      imp.delta_units
+                                    )}
+                                  </td>
                                   <td className="num">
                                     <Money value={imp.before_cost} privacy={privacy} />
                                   </td>
