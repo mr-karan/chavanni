@@ -1,0 +1,14 @@
+{
+  "name": "chavanni-plugin-asset-drift",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "asc assembly/index.ts --outFile plugin.wasm --optimize --shrinkLevel 2 --runtime incremental --exportStart _start --use abort=assembly/wasi/abort"
+  },
+  "dependencies": {
+    "assemblyscript-json": "1.1.0"
+  },
+  "devDependencies": {
+    "assemblyscript": "0.28.21"
+  }
+}

@@ -1,0 +1,45 @@
+schema_version = 1
+id = "asset_drift"
+name = "Asset drift"
+version = "1.0.0"
+description = "Compares your priced equity, debt, and gold mix against target percentages, while separating hybrid, unknown, and unpriced holdings honestly."
+author = "Chavanni"
+wasm_file = "plugin.wasm"
+views = ["holdings"]
+outputs = ["cards", "alerts"]
+
+[[settings]]
+key = "target_equity_pct"
+label = "Target equity (%)"
+type = "decimal"
+default = "60"
+min = "0"
+max = "100"
+help = "Target share of classified core holdings (equity + debt + gold must sum to 100%)."
+
+[[settings]]
+key = "target_debt_pct"
+label = "Target debt (%)"
+type = "decimal"
+default = "30"
+min = "0"
+max = "100"
+help = "Target share of classified core holdings."
+
+[[settings]]
+key = "target_gold_pct"
+label = "Target gold (%)"
+type = "decimal"
+default = "10"
+min = "0"
+max = "100"
+help = "Target share of classified core holdings."
+
+[[settings]]
+key = "drift_alert_threshold_pct"
+label = "Alert threshold (% points)"
+type = "decimal"
+default = "5"
+min = "1"
+max = "50"
+help = "Emit an Inbox alert when any core asset class drifts by at least this many percentage points (paused when any holding is unpriced)."

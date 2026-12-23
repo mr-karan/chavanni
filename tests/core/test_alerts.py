@@ -397,7 +397,8 @@ def test_scheduler_tick_sweeps_due_deliveries_when_no_cron_due(tmp_path, monkeyp
                 "('sched_sync_mf_portfolios_enabled', 'false', '2026-01-01T00:00:00Z'),"
                 "('sched_sync_corporate_actions_enabled', 'false', '2026-01-01T00:00:00Z'),"
                 "('sched_evaluate_alerts_enabled', 'false', '2026-01-01T00:00:00Z'),"
-                "('sched_backup_enabled', 'false', '2026-01-01T00:00:00Z')"
+                "('sched_backup_enabled', 'false', '2026-01-01T00:00:00Z'),"
+                "('sched_run_plugins_enabled', 'false', '2026-01-01T00:00:00Z')"
             )
         ingest_alerts(
             conn,

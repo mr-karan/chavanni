@@ -67,6 +67,17 @@ _STAMP_SQL: dict[str, str] = {
         FROM connected_app_runs
         ORDER BY token_id
     """,
+    "plugin_state": """
+        SELECT plugin_id, enabled, settings_revision, consecutive_failures, paused_at,
+               pause_reason, last_run_at, last_run_status, updated_at
+        FROM plugin_state
+        ORDER BY plugin_id
+    """,
+    "plugin_cards": """
+        SELECT id, plugin_id, card_key, run_date, generated_at, card_json
+        FROM plugin_cards
+        ORDER BY id
+    """,
 }
 
 

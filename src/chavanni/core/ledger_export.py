@@ -71,7 +71,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
 
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
-COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, SCHEMA_VERSION})
+COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
 _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
@@ -2120,6 +2120,11 @@ def commit_ledger_export(
                     "user-entered or imported data (feed-only instruments, prices, job runs and "
                     "changed settings do not count). Nothing was saved."
                 )
+            # Preserve local plugin kill switch so an archive import cannot activate plugins
+            # against a newly imported portfolio.
+            local_plugins_enabled_row = conn.execute(
+                "SELECT value, updated_at FROM app_settings WHERE key = 'plugins_enabled'"
+            ).fetchone()
             # Settings from the archive win, and feed-only rows are cleared so the archive's ids fit.
             conn.execute("DELETE FROM prices")
             conn.execute("DELETE FROM nav_2018_01_31")
@@ -2137,6 +2142,9 @@ def commit_ledger_export(
             conn.execute("DELETE FROM review_submissions")
             conn.execute("DELETE FROM review_item_files")
             conn.execute("DELETE FROM review_items")
+            conn.execute("DELETE FROM plugin_cards")
+            conn.execute("DELETE FROM plugin_state")
+            conn.execute("DELETE FROM user_plugins")
             _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:
@@ -2232,6 +2240,8 @@ def commit_ledger_export(
                 tables["dismissed_notes"],
             )
             for row in tables["app_settings"]:
+                if row["key"] == "plugins_enabled":
+                    continue
                 conn.execute(
                     """
                     INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
@@ -2240,6 +2250,16 @@ def commit_ledger_export(
                         updated_at = excluded.updated_at
                     """,
                     (row["key"], row["value"], row["updated_at"]),
+                )
+            if local_plugins_enabled_row is not None:
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at) VALUES ('plugins_enabled', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (local_plugins_enabled_row["value"], local_plugins_enabled_row["updated_at"]),
                 )
             _insert_rows(
                 conn, "import_commits", TABLE_COLUMNS["import_commits.csv"], tables["import_commits"]

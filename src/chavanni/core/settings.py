@@ -36,6 +36,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "staleness_chavanni_csv_days": "90",
     "staleness_mf_portfolios_days": "40",
     "builtin_ca_proposer_enabled": "true",
+    "plugins_enabled": "true",
     IGNORED_INSTRUMENTS_KEY: "[]",
     DISABLED_BROKER_RECIPES_KEY: "[]",
     # When "false", feeds never send a request that names a held fund or ticker (mfapi.in per

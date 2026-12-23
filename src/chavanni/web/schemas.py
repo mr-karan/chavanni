@@ -514,6 +514,156 @@ class ReturnsLeftOutDto(BaseModel):
     twr: bool = Field(description="Whether TWR leaves those instruments out too.")
 
 
+class PluginCardBadgeDto(BaseModel):
+    label: str
+    tone: Literal["neutral", "info", "positive", "warning", "danger"]
+
+
+class PluginCardMetricDto(BaseModel):
+    label: str
+    value: str
+    subtext: str | None = None
+    tone: Literal["neutral", "info", "positive", "warning", "danger"] | None = None
+
+
+class PluginCardBarDto(BaseModel):
+    label: str
+    current_pct: str
+    target_pct: str | None = None
+    delta_pct: str | None = None
+    value_display: str | None = None
+    tone: Literal["neutral", "info", "positive", "warning", "danger"] | None = None
+
+
+class PluginCardTableDto(BaseModel):
+    columns: list[str]
+    rows: list[list[str]]
+
+
+class PluginCardCalloutDto(BaseModel):
+    title: str
+    body: str
+    tone: Literal["neutral", "info", "warning"]
+
+
+class PluginCardContentDto(BaseModel):
+    key: str
+    title: str
+    subtitle: str | None = None
+    badge: PluginCardBadgeDto | None = None
+    disclaimer: str | None = None
+    metrics: list[PluginCardMetricDto] = Field(default_factory=list)
+    bars: list[PluginCardBarDto] = Field(default_factory=list)
+    table: PluginCardTableDto | None = None
+    callouts: list[PluginCardCalloutDto] = Field(default_factory=list)
+    footer: str | None = None
+
+
+class OverviewPluginCardDto(BaseModel):
+    plugin_id: str
+    plugin_name: str
+    plugin_source: Literal["bundled", "unverified"]
+    card_key: str
+    run_date: str
+    generated_at: str
+    stale_refresh: bool = False
+    stale_error: str | None = None
+    card: PluginCardContentDto
+
+
+class PluginSettingSpecDto(BaseModel):
+    key: str
+    label: str
+    type: Literal["decimal", "integer", "boolean", "string", "select"]
+    default: str | int | bool
+    min: str | int | None = None
+    max: str | int | None = None
+    help: str | None = None
+    options: list[str] = Field(default_factory=list)
+    max_length: int | None = None
+
+
+class PluginDto(BaseModel):
+    id: str
+    name: str
+    version: str
+    description: str
+    author: str
+    source: Literal["bundled", "unverified"]
+    enabled: bool
+    status: Literal["off", "active", "paused"]
+    permissions_summary: list[str]
+    views: list[str]
+    outputs: list[str]
+    settings_schema: list[PluginSettingSpecDto]
+    settings_values: dict[str, str | int | bool]
+    last_run_at: str | None = None
+    last_run_status: str | None = None
+    last_run_duration_ms: int | None = None
+    last_run_fuel: int | None = None
+    consecutive_failures: int = 0
+    paused_at: str | None = None
+    pause_reason: str | None = None
+    last_error: str | None = None
+    last_logs: list[str] = Field(default_factory=list)
+
+
+class PluginsListResponse(BaseModel):
+    plugins_enabled: bool
+    plugins: list[PluginDto]
+
+
+class PluginGlobalToggleRequest(BaseModel):
+    enabled: bool
+
+
+class PluginGlobalToggleResponse(BaseModel):
+    plugins_enabled: bool
+
+
+class PluginToggleRequest(BaseModel):
+    enabled: bool
+
+
+class PluginSettingsRequest(BaseModel):
+    settings: dict[str, Any]
+
+
+class PluginPreviewRequest(BaseModel):
+    settings: dict[str, Any] | None = None
+
+
+class PluginPreviewResponse(BaseModel):
+    plugin_id: str
+    run_date: str
+    permissions_summary: list[str]
+    cards: list[PluginCardContentDto]
+    alerts: list[dict[str, Any]]
+    proposals: list[dict[str, Any]]
+    logs: list[str]
+    duration_ms: int
+    fuel_consumed: int
+
+
+class PluginRunOutcomeDto(BaseModel):
+    plugin_id: str
+    ok: bool
+    skipped: bool = False
+    skip_reason: str | None = None
+    cards_count: int = 0
+    alerts_count: int = 0
+    proposals_count: int = 0
+    duration_ms: int = 0
+    fuel_consumed: int = 0
+    error: str | None = None
+    paused: bool = False
+
+
+class PluginActionResponse(BaseModel):
+    plugin: PluginDto
+    run: PluginRunOutcomeDto | None = None
+
+
 class OverviewResponse(BaseModel):
     as_of: str
     scope_label: str
@@ -639,6 +789,10 @@ class OverviewResponse(BaseModel):
     pending_bonus_note: str | None = Field(
         default=None,
         description="Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'",
+    )
+    plugin_cards: list[OverviewPluginCardDto] = Field(
+        default_factory=list,
+        description="Cached Overview cards emitted by enabled, unpaused sandboxed WASM plugins (household scope only).",
     )
 
 

@@ -10,6 +10,8 @@ htmlcov/
 
 frontend/node_modules/
 frontend/dist/
+plugins/*/node_modules/
+plugins/*/target/
 .pnpm-store/
 src/chavanni/web/static/
 

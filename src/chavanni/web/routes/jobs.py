@@ -55,7 +55,7 @@ def trigger_job(job_name: str, request: Request, conn: DbDep) -> dict:
     require_full_session(request, conn, cfg)
     if job_name not in JOBS:
         raise HTTPException(status_code=404, detail=f"Unknown job '{job_name}'.")
-    if cfg.sample_mode and job_name != "backup":
+    if cfg.sample_mode and job_name not in ("backup", "run-plugins"):
         raise HTTPException(
             status_code=400,
             detail="Feeds and sync jobs do not run for sample data. Sample mode makes no network requests.",

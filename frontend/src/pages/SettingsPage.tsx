@@ -438,12 +438,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <SettingsExtensionsTab
           summary={summary}
           sampleMode={dataMode === "sample"}
+          privacy={privacy}
           onUpdatePreferences={onUpdatePreferences}
           onRunJob={onRunJob}
           onOpenMcpTab={() => {
             setSubTab("mcp");
             onChangeSubTab?.("mcp");
           }}
+          onRefresh={onRefresh}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
         />

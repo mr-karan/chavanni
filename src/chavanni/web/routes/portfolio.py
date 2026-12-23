@@ -450,7 +450,9 @@ def get_overview(
             bucket,
             period,
             today.isoformat(),
-            table_stamp(conn, ("app_settings", "dismissed_notes", "job_runs")),
+            table_stamp(
+                conn, ("app_settings", "dismissed_notes", "job_runs", "plugin_state", "plugin_cards")
+            ),
             tuple(sorted(cfg.staleness_days.items())),
         )
 
@@ -470,7 +472,16 @@ def get_overview(
         ),
         key_check=key_fn,
     )
-    return overview_response(data, ledger)
+    resp = overview_response(data, ledger)
+    if pan is None and bucket == "all":
+        from chavanni.core.extensions.plugins import load_overview_plugin_cards
+        from chavanni.web.schemas import OverviewPluginCardDto
+
+        resp.plugin_cards = [
+            OverviewPluginCardDto.model_validate(item)
+            for item in load_overview_plugin_cards(conn)
+        ]
+    return resp
 
 
 @router.get("/api/data-health", response_model=DataHealthResponse, tags=["portfolio"])
@@ -502,6 +513,7 @@ def get_data_health(
                     "candidate_instruments",
                     "mcp_tokens",
                     "connected_app_runs",
+                    "plugin_state",
                 ),
             ),
             backup_state_stamp(conn, cfg),

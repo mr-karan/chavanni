@@ -1,0 +1,71 @@
+schema_version = 1
+id = "goal_projection"
+name = "Goal projection"
+version = "1.0.0"
+description = "Deterministic Monte Carlo goal projection in today's purchasing power with explicit assumptions and an estimate-only disclaimer."
+author = "Chavanni"
+wasm_file = "plugin.wasm"
+views = ["overview"]
+outputs = ["cards"]
+
+[[settings]]
+key = "goal_name"
+label = "Goal name"
+type = "string"
+default = "Retirement corpus"
+max_length = 60
+help = "Display title for this projection card."
+
+[[settings]]
+key = "target_amount_inr"
+label = "Target in today's INR"
+type = "decimal"
+default = "20000000"
+min = "10000"
+max = "10000000000"
+help = "Goal target expressed in today's purchasing power (inflation-adjusted INR)."
+
+[[settings]]
+key = "years"
+label = "Horizon (years)"
+type = "integer"
+default = 15
+min = 1
+max = 40
+help = "Investment horizon in years (1 to 40)."
+
+[[settings]]
+key = "monthly_sip_inr"
+label = "Monthly SIP (INR)"
+type = "decimal"
+default = "50000"
+min = "0"
+max = "100000000"
+help = "Fixed monthly contribution added at the end of each month (in nominal INR)."
+
+[[settings]]
+key = "expected_return_pct"
+label = "Expected annual return (%)"
+type = "decimal"
+default = "10"
+min = "0"
+max = "25"
+help = "Assumed nominal annual compounded return before taxes and fees."
+
+[[settings]]
+key = "volatility_pct"
+label = "Annual volatility (%)"
+type = "decimal"
+default = "15"
+min = "0"
+max = "50"
+help = "Annual return standard deviation. Set to 0 for a deterministic constant-return path."
+
+[[settings]]
+key = "inflation_pct"
+label = "Annual inflation (%)"
+type = "decimal"
+default = "6"
+min = "0"
+max = "20"
+help = "Used to convert projected corpus into today's purchasing power."

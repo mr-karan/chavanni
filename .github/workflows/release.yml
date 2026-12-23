@@ -379,7 +379,28 @@ jobs:
               refusal_message="pdf smoke failed",
           )
           assert pdf_res.get("kind") == "pdf", pdf_res
-          print("Packaged macOS helper & parser smoke test passed.")
+
+          # Sandboxed WASM plugins (both bundled demos) via isolated Pulley64 child; parent never imports wasmtime.
+          from chavanni.core.extensions.contract import validate_plugin_output
+          from chavanni.core.extensions.plugins import discover_bundled_plugins
+          from chavanni.core.extensions.views import SAMPLE_FIXTURE_DATE, build_sample_plugin_views
+          from chavanni.core.extensions.wasm_runner import run_wasm_plugin
+
+          bundled_plugins = discover_bundled_plugins()
+          assert {"asset_drift", "goal_projection"} <= set(bundled_plugins.keys()), bundled_plugins.keys()
+          for pid in ("asset_drift", "goal_projection"):
+              p = bundled_plugins[pid]
+              payload = {
+                  "schema_version": 1,
+                  "run_date": SAMPLE_FIXTURE_DATE.isoformat(),
+                  "settings": p.manifest.default_settings(),
+                  "views": build_sample_plugin_views(p.manifest.views),
+              }
+              wres = run_wasm_plugin(plugin_id=pid, wasm_bytes=p.wasm_bytes, input_payload=payload)
+              validated = validate_plugin_output(wres.output, manifest=p.manifest)
+              assert validated["cards"], f"{pid} returned no cards"
+          assert "wasmtime" not in sys.modules, "Parent process must never import wasmtime"
+          print("Packaged macOS helper, parser & WASM plugin smoke test passed.")
           PY
 
           # Live smoke test of the native Swift launcher + clean SIGTERM shutdown + pre-upgrade backup
@@ -640,6 +661,27 @@ jobs:
               refusal_message="pdf smoke failed",
           )
           assert pdf_res.get("kind") == "pdf", pdf_res
+
+          # Sandboxed WASM plugins (both bundled demos) via isolated Pulley64 child; parent never imports wasmtime.
+          from chavanni.core.extensions.contract import validate_plugin_output
+          from chavanni.core.extensions.plugins import discover_bundled_plugins
+          from chavanni.core.extensions.views import SAMPLE_FIXTURE_DATE, build_sample_plugin_views
+          from chavanni.core.extensions.wasm_runner import run_wasm_plugin
+
+          bundled_plugins = discover_bundled_plugins()
+          assert {"asset_drift", "goal_projection"} <= set(bundled_plugins.keys()), bundled_plugins.keys()
+          for pid in ("asset_drift", "goal_projection"):
+              p = bundled_plugins[pid]
+              payload = {
+                  "schema_version": 1,
+                  "run_date": SAMPLE_FIXTURE_DATE.isoformat(),
+                  "settings": p.manifest.default_settings(),
+                  "views": build_sample_plugin_views(p.manifest.views),
+              }
+              wres = run_wasm_plugin(plugin_id=pid, wasm_bytes=p.wasm_bytes, input_payload=payload)
+              validated = validate_plugin_output(wres.output, manifest=p.manifest)
+              assert validated["cards"], f"{pid} returned no cards"
+          assert "wasmtime" not in sys.modules, "Parent process must never import wasmtime"
 
           # Verify simulated version upgrade creates a checked pre-upgrade backup
           import sqlite3

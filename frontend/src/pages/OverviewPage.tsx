@@ -9,6 +9,7 @@ import { OverviewMarginNotes } from "../components/overview/OverviewMarginNotes"
 import { OverviewMovers } from "../components/overview/OverviewMovers";
 import { OverviewOnboarding } from "../components/overview/OverviewOnboarding";
 import { OverviewPerformanceChart } from "../components/overview/OverviewPerformanceChart";
+import { OverviewPluginCards } from "../components/overview/OverviewPluginCards";
 import { OverviewRecentActivity } from "../components/overview/OverviewRecentActivity";
 import { OverviewTopHoldings } from "../components/overview/OverviewTopHoldings";
 
@@ -49,16 +50,23 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 }) => {
   if (data.holdings_count === 0 && data.recent_events.length === 0) {
     return (
-      <OverviewOnboarding
-        data={data}
-        syncing={syncing}
-        launchMode={launchMode}
-        onOpenBackups={onOpenBackups}
-        onNavigate={onNavigate}
-        onOpenManual={onOpenManual}
-        onSyncAll={onSyncAll}
-        onEnterSample={onEnterSample}
-      />
+      <div className="space-y-5">
+        <OverviewOnboarding
+          data={data}
+          syncing={syncing}
+          launchMode={launchMode}
+          onOpenBackups={onOpenBackups}
+          onNavigate={onNavigate}
+          onOpenManual={onOpenManual}
+          onSyncAll={onSyncAll}
+          onEnterSample={onEnterSample}
+        />
+        <OverviewPluginCards
+          cards={data.plugin_cards ?? []}
+          privacy={privacy}
+          onNavigate={onNavigate}
+        />
+      </div>
     );
   }
 
@@ -83,6 +91,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             privacy={privacy}
           />
           <OverviewAllocation data={data} privacy={privacy} themeKey={themeKey} />
+          <OverviewPluginCards
+            cards={data.plugin_cards ?? []}
+            privacy={privacy}
+            onNavigate={onNavigate}
+          />
           <OverviewTopHoldings data={data} privacy={privacy} themeKey={themeKey} onNavigate={onNavigate} />
           <OverviewMovers data={data} privacy={privacy} onNavigate={onNavigate} />
           <OverviewAllocationTable data={data} privacy={privacy} />

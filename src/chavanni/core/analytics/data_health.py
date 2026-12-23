@@ -1416,6 +1416,61 @@ def _token_expiry_items(conn: sqlite3.Connection, *, now: datetime | None = None
     return out
 
 
+def _plugin_paused_items(
+    conn: sqlite3.Connection,
+    *,
+    pan_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Surface paused WASM plugins (after 3 failures or backup restore) in Data Health."""
+    from chavanni.core.extensions.plugins import list_installed_plugins
+    from chavanni.core.settings import get_app_settings
+
+    if get_app_settings(conn).get("plugins_enabled", "true") != "true":
+        return []
+    rows = conn.execute(
+        """
+        SELECT plugin_id, pause_reason, consecutive_failures, paused_at
+        FROM plugin_state
+        WHERE enabled = 1 AND paused_at IS NOT NULL
+        ORDER BY plugin_id ASC
+        """
+    ).fetchall()
+    if not rows:
+        return []
+    names = {p.manifest.id: p.manifest.name for p in list_installed_plugins(conn)}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        pid = str(r["plugin_id"])
+        name = names.get(pid, pid)
+        raw_reason = str(r["pause_reason"] or "Paused automatically.")
+        if raw_reason == "restored_from_backup":
+            explanation = (
+                f"Plugin '{name}' was paused automatically after a backup restore. "
+                "Review and resume it in Settings → Extensions."
+            )
+            detail = "Paused after restore"
+        else:
+            explanation = redact_text(raw_reason)
+            failures = int(r["consecutive_failures"] or 0)
+            detail = f"Paused after {failures} failure{'s' if failures != 1 else ''}"
+        out.append(
+            _item(
+                key=f"plugin_paused:{pid}",
+                category="extension",
+                code="plugin_paused",
+                label="Plugin paused",
+                state="incomplete",
+                subject=name,
+                subject_kind="plugin",
+                explanation=explanation,
+                detail=detail,
+                link_path=_link("/settings", pan_id=pan_id, tab="extensions"),
+                link_label="Review in Extensions",
+            )
+        )
+    return out
+
+
 def build_data_health(
     ledger: Ledger,
     conn: sqlite3.Connection,
@@ -2129,10 +2184,20 @@ def build_data_health(
     ):
         token_items = _token_expiry_items(conn)
 
+    plugin_items: list[dict[str, Any]] = []
+    if (
+        pan is None
+        and bucket == "all"
+        and family_scope == "Family"
+        and not ledger.memo.get("mcp_restricted")
+    ):
+        plugin_items = _plugin_paused_items(conn, pan_id=pan_id)
+
     if empty:
-        items = _sort_items(token_items)
+        items = _sort_items(token_items + plugin_items)
     else:
         items.extend(token_items)
+        items.extend(plugin_items)
         items = _sort_items(items)
     complete_pct: str | None = None
     if priced_holdings and priced_value > ZERO:

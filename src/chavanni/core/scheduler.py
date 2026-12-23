@@ -90,6 +90,15 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_enabled="true",
         default_cron="30 3 * * *",
     ),
+    # Kept LAST so startup catch-up runs plugins strictly AFTER core feeds, alerts, and backups.
+    ScheduledJobSpec(
+        job_name="run-plugins",
+        slug="run_plugins",
+        label="WASM Plugins",
+        description="Run enabled sandboxed plugins",
+        default_enabled="true",
+        default_cron="0 4 * * *",
+    ),
 )
 
 SCHEDULED_JOBS_BY_NAME: dict[str, ScheduledJobSpec] = {spec.job_name: spec for spec in SCHEDULED_JOBS}

@@ -870,11 +870,13 @@ def ingest_alerts(
     items: Sequence[AlertInput],
     *,
     now: datetime | None = None,
+    deliver_webhook: bool = True,
 ) -> IngestAlertsResult:
     """Persist alerts to Inbox and enqueue webhook deliveries atomically (ready for #213 plugins)."""
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
     now_iso = now_dt.isoformat()
     sample_mode = bool(config.sample_mode) or read_active_mode(config) == "sample"
+    suppress_delivery = sample_mode or not deliver_webhook
 
     created = 0
     updated = 0
@@ -931,7 +933,7 @@ def ingest_alerts(
                     conn,
                     alert_id=alert_id,
                     severity=item.severity,
-                    sample_mode=sample_mode,
+                    sample_mode=suppress_delivery,
                     webhook_row=webhook_row,
                     now_iso=now_iso,
                 ):
@@ -979,7 +981,7 @@ def ingest_alerts(
                     conn,
                     alert_id=alert_id,
                     severity=item.severity,
-                    sample_mode=sample_mode,
+                    sample_mode=suppress_delivery,
                     webhook_row=webhook_row,
                     now_iso=now_iso,
                 ):
@@ -1002,7 +1004,7 @@ def ingest_alerts(
                     conn,
                     alert_id=alert_id,
                     severity=item.severity,
-                    sample_mode=sample_mode,
+                    sample_mode=suppress_delivery,
                     webhook_row=webhook_row,
                     now_iso=now_iso,
                 ):

@@ -31,3 +31,5 @@ host chavanni.local
 skip uv.lock
 skip apps/*/uv.lock
 skip frontend/pnpm-lock.yaml
+skip plugins/*/pnpm-lock.yaml
+skip plugins/*/Cargo.lock

@@ -8,7 +8,7 @@ export type OverviewNavigate = (
     panId?: string;
     instrumentId?: number;
     inboxTab?: "review" | "upload" | "history";
-    settingsTab?: "family" | "system" | "security" | "mcp";
+    settingsTab?: "family" | "system" | "extensions" | "security" | "mcp";
     inboxJob?: string | null;
   }
 ) => void;

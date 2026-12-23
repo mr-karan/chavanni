@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chavanni.local/schemas/plugin-contract-v1.json",
+  "title": "Chavanni WASM Plugin Contract v1",
+  "description": "Canonical stdin/stdout JSON contract for sandboxed Chavanni WASI (wasm32-wasip1) plugins.",
+  "$defs": {
+    "DecimalString": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+      "maxLength": 48
+    },
+    "Tone": {
+      "type": "string",
+      "enum": ["neutral", "info", "positive", "warning", "danger"]
+    },
+    "CalloutTone": {
+      "type": "string",
+      "enum": ["neutral", "info", "warning"]
+    },
+    "AlertSeverity": {
+      "type": "string",
+      "enum": ["info", "warning", "action"]
+    },
+    "AllowedLinkPath": {
+      "type": "string",
+      "enum": [
+        "/overview",
+        "/holdings",
+        "/reconcile",
+        "/tax",
+        "/health",
+        "/overlap",
+        "/inbox",
+        "/settings"
+      ]
+    },
+    "CardBadge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "tone"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "tone": { "$ref": "#/$defs/Tone" }
+      }
+    },
+    "CardMetric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "value"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subtext": { "type": "string", "maxLength": 80 },
+        "tone": { "$ref": "#/$defs/Tone" }
+      }
+    },
+    "CardBar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "current_pct"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "current_pct": { "$ref": "#/$defs/DecimalString" },
+        "target_pct": { "$ref": "#/$defs/DecimalString" },
+        "delta_pct": { "$ref": "#/$defs/DecimalString" },
+        "value_display": { "type": "string", "maxLength": 40 },
+        "tone": { "$ref": "#/$defs/Tone" }
+      }
+    },
+    "CardTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["columns", "rows"],
+      "properties": {
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": { "type": "string", "minLength": 1, "maxLength": 30 }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 25,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": { "type": "string", "maxLength": 80 }
+          }
+        }
+      }
+    },
+    "CardCallout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "body", "tone"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "tone": { "$ref": "#/$defs/CalloutTone" }
+      }
+    },
+    "PluginCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "title"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "badge": { "$ref": "#/$defs/CardBadge" },
+        "disclaimer": { "type": "string", "maxLength": 240 },
+        "metrics": {
+          "type": "array",
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/CardMetric" }
+        },
+        "bars": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/CardBar" }
+        },
+        "table": { "$ref": "#/$defs/CardTable" },
+        "callouts": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/CardCallout" }
+        },
+        "footer": { "type": "string", "maxLength": 200 }
+      }
+    },
+    "PluginAlert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dedup_key", "severity", "title", "body"],
+      "properties": {
+        "dedup_key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:/-]{1,120}$"
+        },
+        "severity": { "$ref": "#/$defs/AlertSeverity" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "link_path": { "$ref": "#/$defs/AllowedLinkPath" }
+      }
+    },
+    "ProposalEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quote": { "type": "string", "maxLength": 1000 }
+      }
+    },
+    "PluginProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "operations"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "retry_key": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": { "type": "object" }
+        },
+        "evidence": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/ProposalEvidence" }
+        }
+      }
+    },
+    "PluginInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "run_date", "settings", "views"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "run_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "settings": { "type": "object" },
+        "views": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "holdings": { "type": "object" },
+            "overview": { "type": "object" }
+          }
+        }
+      }
+    },
+    "PluginOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "cards", "alerts", "proposals", "logs"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "cards": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/PluginCard" }
+        },
+        "alerts": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/PluginAlert" }
+        },
+        "proposals": {
+          "type": "array",
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/PluginProposal" }
+        },
+        "logs": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "type": "string", "maxLength": 300 }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/PluginInput" },
+    { "$ref": "#/$defs/PluginOutput" }
+  ]
+}

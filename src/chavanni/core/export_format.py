@@ -346,6 +346,18 @@ LEFT_OUT_TABLES: dict[str, str] = {
         "Raw uploaded files awaiting Inbox review; SQLite and encrypted full backups include "
         "them, not the plain ledger export."
     ),
+    "user_plugins": (
+        "User-installed WASM plugins (binary modules); included in SQLite and encrypted full "
+        "backups, not plain ledger CSV exports."
+    ),
+    "plugin_state": (
+        "Operational plugin enablement, settings, failure counters and redacted logs; SQLite and "
+        "encrypted full backups include it, not plain ledger CSV exports."
+    ),
+    "plugin_cards": (
+        "Cached Overview cards produced by WASM plugins; regenerated on the next plugin run and "
+        "not part of the ledger."
+    ),
 }
 
 # Cell values in CSV exports that a spreadsheet could run as a formula are prefixed with one

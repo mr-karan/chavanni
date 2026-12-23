@@ -331,7 +331,52 @@ def main(argv: list[str] | None = None) -> None:
         help="Replace the destination file if it already exists",
     )
 
+    p_ext = sub.add_parser("ext", help="Test local WASM plugins offline in the sandbox")
+    ext_sub = p_ext.add_subparsers(dest="ext_command", required=True)
+    p_ext_test = ext_sub.add_parser(
+        "test",
+        help="Validate manifest.toml and run a local plugin against deterministic sample data",
+    )
+    p_ext_test.add_argument("dir", type=Path, help="Plugin directory containing manifest.toml and .wasm")
+    p_ext_test.add_argument(
+        "--settings",
+        default=None,
+        help="Optional JSON object or path to JSON file overriding default plugin settings",
+    )
+    p_ext_test.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help="Optional JSON file overriding the deterministic sample view payload",
+    )
+    p_ext_test.add_argument(
+        "--timeout",
+        type=float,
+        default=15.0,
+        help="Wall-clock timeout in seconds (default 15, max 30)",
+    )
+    p_ext_test.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output",
+    )
+
     args = parser.parse_args((["--sample"] if want_sample else []) + clean_argv)
+
+    # Dispatch `chavanni ext test` IMMEDIATELY after argument parsing (before config loading,
+    # interrupted-restore recovery, or DB locks) so it works with zero existing portfolio DB.
+    if args.command == "ext" and args.ext_command == "test":
+        from chavanni.cli.ext import run_ext_test
+
+        raise SystemExit(
+            run_ext_test(
+                args.dir,
+                settings_arg=args.settings,
+                input_path=args.input,
+                timeout_seconds=args.timeout,
+                json_output=args.json,
+            )
+        )
 
     def _emit_start_error_if_needed(message: str) -> None:
         if args.command == "start" and getattr(args, "status_fd", None) is not None:

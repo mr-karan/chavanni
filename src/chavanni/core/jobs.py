@@ -427,6 +427,12 @@ def _run_deliver_alerts(_conn: sqlite3.Connection, cfg: Config) -> dict[str, obj
     return dict(deliver_due_alerts(cfg, already_locked=True))
 
 
+def _run_plugins(_conn: sqlite3.Connection, cfg: Config) -> dict[str, object]:
+    from chavanni.core.extensions.plugins import run_all_enabled_plugins
+
+    return dict(run_all_enabled_plugins(cfg))
+
+
 JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-nav": lambda conn, cfg: _sync_nav_with_nps(conn, cfg),
     "sync-nps-nav": lambda conn, _cfg: sync_nps_nav(conn),
@@ -437,6 +443,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "propose-corporate-actions": _run_propose_corporate_actions,
     "evaluate-alerts": _run_evaluate_alerts,
     "deliver-alerts": _run_deliver_alerts,
+    "run-plugins": _run_plugins,
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
     "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),
@@ -657,7 +664,7 @@ def run_job(config: Config, job_name: str) -> JobResult:
     """Execute a registered job under non-blocking flock and record job_runs row."""
     if job_name not in JOBS:
         raise KeyError(f"Unknown job '{job_name}'. Available: {', '.join(sorted(JOBS))}")
-    if config.sample_mode and job_name != "backup":
+    if config.sample_mode and job_name not in ("backup", "run-plugins"):
         raise RuntimeError(
             "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
         )

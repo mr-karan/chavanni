@@ -379,6 +379,31 @@ def _pause_alert_webhook(conn: sqlite3.Connection, now: str) -> None:
         )
 
 
+def _pause_user_plugins_and_clear_cards(conn: sqlite3.Connection, now: str) -> None:
+    """Pause enabled user-installed WASM plugins and clear cached cards after a restore."""
+    tables = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "plugin_state" in tables and "user_plugins" in tables:
+        conn.execute(
+            """
+            UPDATE plugin_state
+            SET paused_at = COALESCE(paused_at, ?),
+                pause_reason = CASE
+                    WHEN paused_at IS NULL THEN 'restored_from_backup'
+                    ELSE COALESCE(pause_reason, 'restored_from_backup')
+                END,
+                updated_at = ?
+            WHERE enabled = 1
+              AND plugin_id IN (SELECT id FROM user_plugins)
+            """,
+            (now, now),
+        )
+    if "plugin_cards" in tables:
+        conn.execute("DELETE FROM plugin_cards")
+
+
 def finalize_staged_database(
     staged: Path,
     *,
@@ -387,7 +412,8 @@ def finalize_staged_database(
     """Finalize a staged, migrated database before saving the live DB or swapping files.
 
     Marks any in-flight `job_runs` rows as interrupted, pauses active MCP tokens with write
-    permissions (`submit` or `propose`), and when `post_stage_hook` is provided, runs it inside a
+    permissions (`submit` or `propose`), pauses enabled alert webhooks and user-installed WASM
+    plugins, clears cached plugin cards, and when `post_stage_hook` is provided, runs it inside a
     single IMMEDIATE transaction on the staged database.
     """
     _finish_running_jobs(staged)
@@ -400,6 +426,7 @@ def finalize_staged_database(
             now = datetime.now(UTC).isoformat()
             _pause_write_mcp_tokens(conn, now)
             _pause_alert_webhook(conn, now)
+            _pause_user_plugins_and_clear_cards(conn, now)
             if post_stage_hook is not None:
                 post_stage_hook(conn)
             conn.execute("COMMIT")
