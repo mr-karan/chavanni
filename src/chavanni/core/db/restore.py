@@ -337,6 +337,43 @@ def _pause_write_mcp_tokens(conn: sqlite3.Connection, now: str) -> None:
     )
 
 
+def _pause_alert_webhook(conn: sqlite3.Connection, now: str) -> None:
+    """Pause enabled alert webhooks and retire queued/in-flight deliveries after a restore."""
+    tables = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "alert_webhook_config" in tables:
+        conn.execute(
+            """
+            UPDATE alert_webhook_config
+            SET paused_at = COALESCE(paused_at, ?),
+                pause_reason = CASE
+                    WHEN paused_at IS NULL THEN 'restored_from_backup'
+                    ELSE COALESCE(pause_reason, 'restored_from_backup')
+                END,
+                config_revision = config_revision + 1,
+                updated_at = ?
+            WHERE id = 1 AND enabled = 1
+            """,
+            (now, now),
+        )
+    if "alert_deliveries" in tables:
+        conn.execute(
+            """
+            UPDATE alert_deliveries
+            SET status = 'skipped_paused',
+                next_attempt_at = NULL,
+                claim_token = NULL,
+                claimed_at = NULL,
+                last_error = 'Paused after backup restore.',
+                updated_at = ?
+            WHERE status IN ('pending', 'claimed')
+            """,
+            (now,),
+        )
+
+
 def finalize_staged_database(
     staged: Path,
     *,
@@ -355,7 +392,9 @@ def finalize_staged_database(
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("BEGIN IMMEDIATE")
         try:
-            _pause_write_mcp_tokens(conn, datetime.now(UTC).isoformat())
+            now = datetime.now(UTC).isoformat()
+            _pause_write_mcp_tokens(conn, now)
+            _pause_alert_webhook(conn, now)
             if post_stage_hook is not None:
                 post_stage_hook(conn)
             conn.execute("COMMIT")

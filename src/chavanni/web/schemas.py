@@ -250,6 +250,14 @@ class MetaResponse(BaseModel):
         default="",
         description="Content version of the Inbox review queue; changes on submit/merge/resolve.",
     )
+    active_alert_count: int = Field(
+        default=0,
+        description="Number of active alerts in Inbox -> Alerts.",
+    )
+    alerts_version: str = Field(
+        default="",
+        description="Content version of Inbox alerts, deliveries, and webhook config.",
+    )
 
 
 class DataModeResponse(BaseModel):
@@ -264,6 +272,14 @@ class DataModeResponse(BaseModel):
     review_queue_version: str = Field(
         default="",
         description="Content version of the Inbox review queue; changes on submit/merge/resolve.",
+    )
+    active_alert_count: int = Field(
+        default=0,
+        description="Number of active alerts in Inbox -> Alerts.",
+    )
+    alerts_version: str = Field(
+        default="",
+        description="Content version of Inbox alerts, deliveries, and webhook config.",
     )
     ledger_version: str = Field(
         description=(
@@ -3744,3 +3760,150 @@ class NpsSummaryResponse(BaseModel):
     events: list[RecentEventDto]
     tax_note: str = "NPS tax isn't supported yet"
     nav_feed_enabled: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Inbox Alerts & Phone Webhook (issue #214)
+# ---------------------------------------------------------------------------
+
+
+class AlertDeliveryDto(BaseModel):
+    id: int
+    channel: str
+    status: str
+    attempt_count: int
+    max_attempts: int
+    next_attempt_at: str | None = None
+    last_attempt_at: str | None = None
+    delivered_at: str | None = None
+    http_status: int | None = None
+    last_error: str | None = None
+    updated_at: str
+
+
+class AlertDto(BaseModel):
+    id: int
+    source: str
+    dedup_key: str
+    rule_id: str | None = None
+    severity: Literal["info", "warning", "action"]
+    title: str
+    body: str
+    link: str | None = None
+    state: Literal["active", "snoozed", "dismissed", "resolved"]
+    figure_unknown: bool = False
+    snoozed_until: str | None = None
+    dismissed_at: str | None = None
+    resolved_at: str | None = None
+    first_seen_at: str
+    last_seen_at: str
+    created_at: str
+    updated_at: str
+    delivery: AlertDeliveryDto | None = None
+
+
+class AlertsListResponse(BaseModel):
+    alerts: list[AlertDto]
+    counts: dict[str, int]
+    active_alert_count: int
+    alerts_version: str
+    webhook_enabled: bool
+    webhook_paused: bool
+    webhook_pause_reason: str | None = None
+    webhook_preset: str
+    last_evaluated_at: str | None = None
+
+
+class AlertRunResponse(BaseModel):
+    evaluated_rules: int
+    failed_rules: int
+    created: int
+    updated: int
+    reopened: int
+    resolved: int
+    enqueued_deliveries: int
+    active_alert_count: int
+    alerts_version: str
+
+
+class AlertSnoozeRequest(BaseModel):
+    days: int | None = Field(default=None, ge=1, le=365)
+    until: str | None = Field(default=None, max_length=64)
+
+
+class AlertRuleDto(BaseModel):
+    rule_id: str
+    name: str
+    description: str
+    enabled: bool
+    severity: Literal["info", "warning", "action"]
+    config: dict[str, Any]
+    updated_at: str
+
+
+class AlertRuleUpdateRequest(BaseModel):
+    enabled: bool
+    severity: Literal["info", "warning", "action"]
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class WebhookConfigDto(BaseModel):
+    enabled: bool
+    paused: bool
+    paused_at: str | None = None
+    pause_reason: str | None = None
+    preset: Literal["telegram", "ntfy", "discord", "slack", "custom"]
+    min_severity: Literal["info", "warning", "action"]
+    chat_id: str = ""
+    server_url: str = "https://ntfy.sh"
+    custom_auth_header_name: str = "Authorization"
+    body_template: str | None = None
+    content_type: Literal["application/json", "text/plain"] = "application/json"
+    allow_local_address: bool = False
+    has_telegram_bot_token: bool = False
+    has_ntfy_topic: bool = False
+    has_ntfy_token: bool = False
+    has_discord_url: bool = False
+    has_slack_url: bool = False
+    has_custom_url: bool = False
+    has_custom_auth_header: bool = False
+    last_test_at: str | None = None
+    last_test_status: Literal["ok", "failed"] | None = None
+    last_test_error: str | None = None
+    updated_at: str
+
+
+class WebhookConfigUpdateRequest(BaseModel):
+    enabled: bool = False
+    preset: Literal["telegram", "ntfy", "discord", "slack", "custom"] = "custom"
+    min_severity: Literal["info", "warning", "action"] = "warning"
+    chat_id: str | None = None
+    server_url: str | None = None
+    custom_auth_header_name: str | None = None
+    body_template: str | None = None
+    content_type: Literal["application/json", "text/plain"] = "application/json"
+    allow_local_address: bool | None = None
+    reconfirm_credentials: bool = False
+    resume: bool = False
+    # Write-only secret fields (never returned by GET, stripped from 422 errors)
+    telegram_bot_token: str | None = None
+    clear_telegram_bot_token: bool = False
+    ntfy_topic: str | None = None
+    clear_ntfy_topic: bool = False
+    ntfy_token: str | None = None
+    clear_ntfy_token: bool = False
+    discord_url: str | None = None
+    clear_discord_url: bool = False
+    slack_url: str | None = None
+    clear_slack_url: bool = False
+    custom_url: str | None = None
+    clear_custom_url: bool = False
+    custom_auth_header: str | None = None
+    clear_custom_auth_header: bool = False
+
+
+class WebhookTestResponse(BaseModel):
+    delivered: bool
+    status_code: int | None = None
+    error: str | None = None
+    tested_at: str

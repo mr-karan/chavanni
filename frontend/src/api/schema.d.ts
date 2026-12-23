@@ -1073,6 +1073,194 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Alerts */
+        get: operations["get_alerts_api_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Alerts Now */
+        post: operations["run_alerts_now_api_alerts_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/{alert_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Dismiss Alert */
+        post: operations["post_dismiss_alert_api_alerts__alert_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/{alert_id}/snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Snooze Alert */
+        post: operations["post_snooze_alert_api_alerts__alert_id__snooze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/{alert_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Reopen Alert */
+        post: operations["post_reopen_alert_api_alerts__alert_id__reopen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/{alert_id}/retry-delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Retry Delivery */
+        post: operations["post_retry_delivery_api_alerts__alert_id__retry_delivery_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Alert Rules */
+        get: operations["get_alert_rules_api_alerts_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Alert Rule */
+        put: operations["put_alert_rule_api_alerts_rules__rule_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Webhook Config */
+        get: operations["get_webhook_config_api_alerts_webhook_get"];
+        /** Put Webhook Config */
+        put: operations["put_webhook_config_api_alerts_webhook_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/webhook/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Resume Webhook */
+        post: operations["post_resume_webhook_api_alerts_webhook_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/webhook/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Test Webhook */
+        post: operations["post_test_webhook_api_alerts_webhook_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/manual-events": {
         parameters: {
             query?: never;
@@ -1953,6 +2141,165 @@ export interface components {
              * @description For a fund folio link: the mutual fund instrument id.
              */
             instrument_id?: number | null;
+        };
+        /** AlertDeliveryDto */
+        AlertDeliveryDto: {
+            /** Id */
+            id: number;
+            /** Channel */
+            channel: string;
+            /** Status */
+            status: string;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Next Attempt At */
+            next_attempt_at?: string | null;
+            /** Last Attempt At */
+            last_attempt_at?: string | null;
+            /** Delivered At */
+            delivered_at?: string | null;
+            /** Http Status */
+            http_status?: number | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** AlertDto */
+        AlertDto: {
+            /** Id */
+            id: number;
+            /** Source */
+            source: string;
+            /** Dedup Key */
+            dedup_key: string;
+            /** Rule Id */
+            rule_id?: string | null;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "info" | "warning" | "action";
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+            /** Link */
+            link?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "snoozed" | "dismissed" | "resolved";
+            /**
+             * Figure Unknown
+             * @default false
+             */
+            figure_unknown: boolean;
+            /** Snoozed Until */
+            snoozed_until?: string | null;
+            /** Dismissed At */
+            dismissed_at?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** First Seen At */
+            first_seen_at: string;
+            /** Last Seen At */
+            last_seen_at: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            delivery?: components["schemas"]["AlertDeliveryDto"] | null;
+        };
+        /** AlertRuleDto */
+        AlertRuleDto: {
+            /** Rule Id */
+            rule_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "info" | "warning" | "action";
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Updated At */
+            updated_at: string;
+        };
+        /** AlertRuleUpdateRequest */
+        AlertRuleUpdateRequest: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "info" | "warning" | "action";
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
+        };
+        /** AlertRunResponse */
+        AlertRunResponse: {
+            /** Evaluated Rules */
+            evaluated_rules: number;
+            /** Failed Rules */
+            failed_rules: number;
+            /** Created */
+            created: number;
+            /** Updated */
+            updated: number;
+            /** Reopened */
+            reopened: number;
+            /** Resolved */
+            resolved: number;
+            /** Enqueued Deliveries */
+            enqueued_deliveries: number;
+            /** Active Alert Count */
+            active_alert_count: number;
+            /** Alerts Version */
+            alerts_version: string;
+        };
+        /** AlertSnoozeRequest */
+        AlertSnoozeRequest: {
+            /** Days */
+            days?: number | null;
+            /** Until */
+            until?: string | null;
+        };
+        /** AlertsListResponse */
+        AlertsListResponse: {
+            /** Alerts */
+            alerts: components["schemas"]["AlertDto"][];
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Active Alert Count */
+            active_alert_count: number;
+            /** Alerts Version */
+            alerts_version: string;
+            /** Webhook Enabled */
+            webhook_enabled: boolean;
+            /** Webhook Paused */
+            webhook_paused: boolean;
+            /** Webhook Pause Reason */
+            webhook_pause_reason?: string | null;
+            /** Webhook Preset */
+            webhook_preset: string;
+            /** Last Evaluated At */
+            last_evaluated_at?: string | null;
         };
         /** AllocationRowDto */
         AllocationRowDto: {
@@ -3547,6 +3894,18 @@ export interface components {
              * @default
              */
             review_queue_version: string;
+            /**
+             * Active Alert Count
+             * @description Number of active alerts in Inbox -> Alerts.
+             * @default 0
+             */
+            active_alert_count: number;
+            /**
+             * Alerts Version
+             * @description Content version of Inbox alerts, deliveries, and webhook config.
+             * @default
+             */
+            alerts_version: string;
             /**
              * Ledger Version
              * @description Content version of the active ledger; changes when a ledger input changes, so an open tab can revalidate its in-memory cache.
@@ -5586,6 +5945,18 @@ export interface components {
              * @default
              */
             review_queue_version: string;
+            /**
+             * Active Alert Count
+             * @description Number of active alerts in Inbox -> Alerts.
+             * @default 0
+             */
+            active_alert_count: number;
+            /**
+             * Alerts Version
+             * @description Content version of Inbox alerts, deliveries, and webhook config.
+             * @default
+             */
+            alerts_version: string;
         };
         /** MonthlyCashflowDto */
         MonthlyCashflowDto: {
@@ -8356,6 +8727,204 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** WebhookConfigDto */
+        WebhookConfigDto: {
+            /** Enabled */
+            enabled: boolean;
+            /** Paused */
+            paused: boolean;
+            /** Paused At */
+            paused_at?: string | null;
+            /** Pause Reason */
+            pause_reason?: string | null;
+            /**
+             * Preset
+             * @enum {string}
+             */
+            preset: "telegram" | "ntfy" | "discord" | "slack" | "custom";
+            /**
+             * Min Severity
+             * @enum {string}
+             */
+            min_severity: "info" | "warning" | "action";
+            /**
+             * Chat Id
+             * @default
+             */
+            chat_id: string;
+            /**
+             * Server Url
+             * @default https://ntfy.sh
+             */
+            server_url: string;
+            /**
+             * Custom Auth Header Name
+             * @default Authorization
+             */
+            custom_auth_header_name: string;
+            /** Body Template */
+            body_template?: string | null;
+            /**
+             * Content Type
+             * @default application/json
+             * @enum {string}
+             */
+            content_type: "application/json" | "text/plain";
+            /**
+             * Allow Local Address
+             * @default false
+             */
+            allow_local_address: boolean;
+            /**
+             * Has Telegram Bot Token
+             * @default false
+             */
+            has_telegram_bot_token: boolean;
+            /**
+             * Has Ntfy Topic
+             * @default false
+             */
+            has_ntfy_topic: boolean;
+            /**
+             * Has Ntfy Token
+             * @default false
+             */
+            has_ntfy_token: boolean;
+            /**
+             * Has Discord Url
+             * @default false
+             */
+            has_discord_url: boolean;
+            /**
+             * Has Slack Url
+             * @default false
+             */
+            has_slack_url: boolean;
+            /**
+             * Has Custom Url
+             * @default false
+             */
+            has_custom_url: boolean;
+            /**
+             * Has Custom Auth Header
+             * @default false
+             */
+            has_custom_auth_header: boolean;
+            /** Last Test At */
+            last_test_at?: string | null;
+            /** Last Test Status */
+            last_test_status?: ("ok" | "failed") | null;
+            /** Last Test Error */
+            last_test_error?: string | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** WebhookConfigUpdateRequest */
+        WebhookConfigUpdateRequest: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Preset
+             * @default custom
+             * @enum {string}
+             */
+            preset: "telegram" | "ntfy" | "discord" | "slack" | "custom";
+            /**
+             * Min Severity
+             * @default warning
+             * @enum {string}
+             */
+            min_severity: "info" | "warning" | "action";
+            /** Chat Id */
+            chat_id?: string | null;
+            /** Server Url */
+            server_url?: string | null;
+            /** Custom Auth Header Name */
+            custom_auth_header_name?: string | null;
+            /** Body Template */
+            body_template?: string | null;
+            /**
+             * Content Type
+             * @default application/json
+             * @enum {string}
+             */
+            content_type: "application/json" | "text/plain";
+            /** Allow Local Address */
+            allow_local_address?: boolean | null;
+            /**
+             * Reconfirm Credentials
+             * @default false
+             */
+            reconfirm_credentials: boolean;
+            /**
+             * Resume
+             * @default false
+             */
+            resume: boolean;
+            /** Telegram Bot Token */
+            telegram_bot_token?: string | null;
+            /**
+             * Clear Telegram Bot Token
+             * @default false
+             */
+            clear_telegram_bot_token: boolean;
+            /** Ntfy Topic */
+            ntfy_topic?: string | null;
+            /**
+             * Clear Ntfy Topic
+             * @default false
+             */
+            clear_ntfy_topic: boolean;
+            /** Ntfy Token */
+            ntfy_token?: string | null;
+            /**
+             * Clear Ntfy Token
+             * @default false
+             */
+            clear_ntfy_token: boolean;
+            /** Discord Url */
+            discord_url?: string | null;
+            /**
+             * Clear Discord Url
+             * @default false
+             */
+            clear_discord_url: boolean;
+            /** Slack Url */
+            slack_url?: string | null;
+            /**
+             * Clear Slack Url
+             * @default false
+             */
+            clear_slack_url: boolean;
+            /** Custom Url */
+            custom_url?: string | null;
+            /**
+             * Clear Custom Url
+             * @default false
+             */
+            clear_custom_url: boolean;
+            /** Custom Auth Header */
+            custom_auth_header?: string | null;
+            /**
+             * Clear Custom Auth Header
+             * @default false
+             */
+            clear_custom_auth_header: boolean;
+        };
+        /** WebhookTestResponse */
+        WebhookTestResponse: {
+            /** Delivered */
+            delivered: boolean;
+            /** Status Code */
+            status_code?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Tested At */
+            tested_at: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -10484,6 +11053,333 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_alerts_api_alerts_get: {
+        parameters: {
+            query?: {
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_alerts_now_api_alerts_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRunResponse"];
+                };
+            };
+        };
+    };
+    post_dismiss_alert_api_alerts__alert_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_snooze_alert_api_alerts__alert_id__snooze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertSnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_reopen_alert_api_alerts__alert_id__reopen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_retry_delivery_api_alerts__alert_id__retry_delivery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_alert_rules_api_alerts_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRuleDto"][];
+                };
+            };
+        };
+    };
+    put_alert_rule_api_alerts_rules__rule_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertRuleUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRuleDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_webhook_config_api_alerts_webhook_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookConfigDto"];
+                };
+            };
+        };
+    };
+    put_webhook_config_api_alerts_webhook_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookConfigDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_resume_webhook_api_alerts_webhook_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookConfigDto"];
+                };
+            };
+        };
+    };
+    post_test_webhook_api_alerts_webhook_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookTestResponse"];
                 };
             };
         };

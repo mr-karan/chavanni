@@ -265,7 +265,7 @@ export const App: React.FC = () => {
       ? new URLSearchParams(window.location.hash.split("?")[1])
       : null;
     const tab = search.get("tab") ?? hashQuery?.get("tab");
-    if (tab === "review" || tab === "upload" || tab === "history") return tab;
+    if (tab === "review" || tab === "alerts" || tab === "upload" || tab === "history") return tab;
     return "upload";
   });
   const [inboxSubTabExplicit, setInboxSubTabExplicit] = useState<boolean>(() => {
@@ -275,7 +275,7 @@ export const App: React.FC = () => {
       ? new URLSearchParams(window.location.hash.split("?")[1])
       : null;
     const tab = search.get("tab") ?? hashQuery?.get("tab");
-    return tab === "review" || tab === "upload" || tab === "history";
+    return tab === "review" || tab === "alerts" || tab === "upload" || tab === "history";
   });
   const [inboxJob, setInboxJob] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
@@ -380,8 +380,12 @@ export const App: React.FC = () => {
 
   const [polledPendingReviewCount, setPolledPendingReviewCount] = useState<number | null>(null);
   const [polledReviewQueueVersion, setPolledReviewQueueVersion] = useState<string>("");
+  const [polledActiveAlertCount, setPolledActiveAlertCount] = useState<number | null>(null);
+  const [polledAlertsVersion, setPolledAlertsVersion] = useState<string>("");
   const pendingReviewCount = polledPendingReviewCount ?? meta?.pending_review_count ?? 0;
   const reviewQueueVersion = polledReviewQueueVersion || meta?.review_queue_version || "";
+  const activeAlertCount = polledActiveAlertCount ?? meta?.active_alert_count ?? 0;
+  const alertsVersion = polledAlertsVersion || meta?.alerts_version || "";
 
   useEffect(() => {
     if (meta?.pending_review_count !== undefined) {
@@ -390,13 +394,27 @@ export const App: React.FC = () => {
     if (meta?.review_queue_version) {
       setPolledReviewQueueVersion(meta.review_queue_version);
     }
-  }, [meta?.pending_review_count, meta?.review_queue_version]);
+    if (meta?.active_alert_count !== undefined) {
+      setPolledActiveAlertCount(meta.active_alert_count);
+    }
+    if (meta?.alerts_version) {
+      setPolledAlertsVersion(meta.alerts_version);
+    }
+  }, [
+    meta?.pending_review_count,
+    meta?.review_queue_version,
+    meta?.active_alert_count,
+    meta?.alerts_version,
+  ]);
 
   useEffect(() => {
-    if (!inboxSubTabExplicit && pendingReviewCount > 0) {
+    if (inboxSubTabExplicit) return;
+    if (pendingReviewCount > 0) {
       setInboxSubTab("review");
+    } else if (activeAlertCount > 0) {
+      setInboxSubTab("alerts");
     }
-  }, [inboxSubTabExplicit, pendingReviewCount]);
+  }, [inboxSubTabExplicit, pendingReviewCount, activeAlertCount]);
 
   // Another tab, MCP, a scheduled job or a restart can change the data set or ledger. Ask when
   // this tab regains focus and otherwise at most every 30 s; the server refuses a stale write too.
@@ -413,6 +431,8 @@ export const App: React.FC = () => {
           ledger_version?: string;
           pending_review_count?: number;
           review_queue_version?: string;
+          active_alert_count?: number;
+          alerts_version?: string;
         }>("/api/data-mode");
         if (!stopped && res.data_mode !== dataMode) {
           window.location.reload();
@@ -426,6 +446,12 @@ export const App: React.FC = () => {
         }
         if (!stopped && res.review_queue_version) {
           setPolledReviewQueueVersion(res.review_queue_version);
+        }
+        if (!stopped && typeof res.active_alert_count === "number") {
+          setPolledActiveAlertCount(res.active_alert_count);
+        }
+        if (!stopped && res.alerts_version) {
+          setPolledAlertsVersion(res.alerts_version);
         }
       } catch {
         // The next poll or focus event tries again.
@@ -711,7 +737,7 @@ export const App: React.FC = () => {
         setTab("settings");
         return;
       }
-      if (tabParam === "review" || tabParam === "upload" || tabParam === "history") {
+      if (tabParam === "review" || tabParam === "alerts" || tabParam === "upload" || tabParam === "history") {
         setInboxSubTab(tabParam);
         setInboxSubTabExplicit(true);
       }
@@ -807,11 +833,19 @@ export const App: React.FC = () => {
   const navBadges = useMemo<Partial<Record<NavTab, NavBadge>>>(() => {
     const out: Partial<Record<NavTab, NavBadge>> = {};
     const staleCount = overview?.freshness_chips.filter((c) => c.stale).length || 0;
-    if (pendingReviewCount > 0) {
+    const inboxTotal = pendingReviewCount + activeAlertCount;
+    if (inboxTotal > 0) {
+      const labelParts: string[] = [];
+      if (pendingReviewCount > 0) {
+        labelParts.push(`${pendingReviewCount} item${pendingReviewCount === 1 ? "" : "s"} to review`);
+      }
+      if (activeAlertCount > 0) {
+        labelParts.push(`${activeAlertCount} active alert${activeAlertCount === 1 ? "" : "s"}`);
+      }
       out.inbox = {
-        count: pendingReviewCount,
-        tone: "info",
-        label: `${pendingReviewCount} item${pendingReviewCount === 1 ? "" : "s"} to review`,
+        count: inboxTotal,
+        tone: activeAlertCount > 0 ? "warning" : "info",
+        label: labelParts.join(", "),
       };
     } else if (staleCount > 0) {
       out.inbox = { count: staleCount, tone: "warning" };
@@ -829,7 +863,7 @@ export const App: React.FC = () => {
       out.health = { count: healthCount, tone: "warning" };
     }
     return out;
-  }, [overview, reconcileRows, loadedTabs.reconcile, dataHealth, pendingReviewCount]);
+  }, [overview, reconcileRows, loadedTabs.reconcile, dataHealth, pendingReviewCount, activeAlertCount]);
 
   // Escape closes a panel even while its holding detail is still loading (before the panel's
   // focus trap is mounted). When a trap is mounted it handles Escape itself as the topmost trap.
@@ -1400,6 +1434,8 @@ export const App: React.FC = () => {
               activeSubTab={inboxSubTab}
               pendingReviewCount={pendingReviewCount}
               reviewQueueVersion={reviewQueueVersion}
+              activeAlertCount={activeAlertCount}
+              alertsVersion={alertsVersion}
               onChangeSubTab={(next) => {
                 setInboxSubTab(next);
                 setInboxSubTabExplicit(true);
@@ -1411,6 +1447,10 @@ export const App: React.FC = () => {
               onQueueStatus={(count, version) => {
                 setPolledPendingReviewCount(count);
                 if (version) setPolledReviewQueueVersion(version);
+              }}
+              onAlertsStatus={(count, version) => {
+                setPolledActiveAlertCount(count);
+                if (version) setPolledAlertsVersion(version);
               }}
               privacy={privacy}
               sampleMode={dataMode === "sample"}

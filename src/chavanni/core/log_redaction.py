@@ -51,6 +51,10 @@ TOKEN_MASK = "chv_***"
 # A one-time local start sign-in code: `chvs_` plus URL-safe base64 characters.
 _START_SIGNIN_CODE = re.compile(r"chvs_[A-Za-z0-9_-]{8,}")
 START_SIGNIN_MASK = "chvs_***"
+# Webhook credentials embedded in URL paths (Telegram bot token, Discord webhook, Slack webhook).
+_TELEGRAM_BOT_URL = re.compile(r"/bot\d+:[A-Za-z0-9_-]+")
+_DISCORD_WEBHOOK_URL = re.compile(r"/api/webhooks/\d+/[A-Za-z0-9_-]+")
+_SLACK_WEBHOOK_URL = re.compile(r"/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+")
 _PRAN_CHARS = frozenset(string.ascii_letters + string.digits + " .-")
 _KNOWN_PRANS_LOCK = threading.Lock()
 _KNOWN_PRANS: set[str] = set()
@@ -78,6 +82,12 @@ def register_known_prans(values: object) -> None:
     if normalized:
         with _KNOWN_PRANS_LOCK:
             _KNOWN_PRANS.update(normalized)
+
+
+def snapshot_known_prans() -> frozenset[str]:
+    """Return a thread-safe snapshot of registered known PRANs."""
+    with _KNOWN_PRANS_LOCK:
+        return frozenset(_KNOWN_PRANS)
 
 
 def _compact_pran(text: str) -> str:
@@ -386,7 +396,7 @@ def redact_text_keep_example(text: str) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """Replace MCP Bearer tokens (`chv_...`) and start sign-in codes (`chvs_...`), also when percent-encoded.
+    """Replace MCP Bearer tokens (`chv_...`), start sign-in codes (`chvs_...`), and webhook URL tokens.
 
     A client may encode any character of a token, including the `-` and `_` inside it (`%2D`,
     `%5F`) or the prefix, so the raw text and each full percent-decoding round (up to four) are
@@ -394,12 +404,17 @@ def redact_secrets(text: str) -> str:
     token in the log. Only the token's span is replaced, so other encoded characters in the line
     stay encoded.
     """
+    out = text
+    if "/" in out or "%" in out:
+        out = _TELEGRAM_BOT_URL.sub("/bot[REDACTED]", out)
+        out = _DISCORD_WEBHOOK_URL.sub("/api/webhooks/[REDACTED]", out)
+        out = _SLACK_WEBHOOK_URL.sub("/services/[REDACTED]", out)
     # A token starts with lowercase `c` (`%63`, or double-encoded with the hex digits themselves
     # encoded). Only skip the expensive decoding passes when there is no `%` and no `c`/`C` at all.
-    if "%" not in text and "c" not in text and "C" not in text:
-        return text
+    if "%" not in out and "c" not in out and "C" not in out:
+        return out
     out = _mask_spans(
-        text, _MCP_TOKEN, TOKEN_MASK, need_decode=True, allowed_decode_chars=_TOKEN_CHARS
+        out, _MCP_TOKEN, TOKEN_MASK, need_decode=True, allowed_decode_chars=_TOKEN_CHARS
     )
     return _mask_spans(
         out,

@@ -1430,6 +1430,14 @@ def _run_command(
         if not secret_name:
             print("Error: The secret name can't be empty.", file=sys.stderr)
             raise SystemExit(1)
+        from chavanni.core.secrets import is_reserved_secret_name
+
+        if is_reserved_secret_name(secret_name):
+            print(
+                "Error: This secret namespace is reserved for alert webhook settings.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
         _prepare_nonservice_database(cfg, state=db_state)
         try:
             with warnings.catch_warnings():

@@ -71,7 +71,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
 
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
-COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, SCHEMA_VERSION})
+COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
 _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
@@ -2121,6 +2121,8 @@ def commit_ledger_export(
             conn.execute("DELETE FROM scheme_classification")
             conn.execute("DELETE FROM instruments")
             conn.execute("DELETE FROM app_settings")
+            conn.execute("DELETE FROM alert_deliveries")
+            conn.execute("DELETE FROM alerts")
             _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:

@@ -27,7 +27,7 @@ export interface ContributedFormatContext {
   kind: string | null;
 }
 
-export type InboxSubTab = "review" | "upload" | "history";
+export type InboxSubTab = "review" | "alerts" | "upload" | "history";
 
 export interface SupportedFormatDetail {
   name: string;
@@ -273,9 +273,12 @@ export interface InboxPageProps {
   activeSubTab?: InboxSubTab;
   pendingReviewCount?: number;
   reviewQueueVersion?: string;
+  activeAlertCount?: number;
+  alertsVersion?: string;
   onChangeSubTab?: (tab: InboxSubTab) => void;
   onReviewMutated?: () => Promise<void>;
   onQueueStatus?: (pendingCount: number, version: string) => void;
+  onAlertsStatus?: (activeCount: number, version: string) => void;
   privacy: boolean;
   sampleMode?: boolean;
   onNavigateSettings?: () => void;

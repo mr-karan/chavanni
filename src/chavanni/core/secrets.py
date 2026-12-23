@@ -14,6 +14,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 
+RESERVED_SECRET_PREFIXES: tuple[str, ...] = ("alert_webhook.", "webhook_")
+
+
+def is_reserved_secret_name(name: str) -> bool:
+    """Return True when `name` belongs to an internal secret namespace managed by a dedicated UI."""
+    cleaned = name.strip()
+    return any(cleaned.startswith(prefix) for prefix in RESERVED_SECRET_PREFIXES)
+
 
 class SecretKeyError(RuntimeError):
     """Raised when the master key is missing or has unsafe file permissions."""
@@ -163,10 +171,20 @@ def get_secret(conn: sqlite3.Connection, config: Config, name: str) -> str | Non
     return decrypt_secret(key, name, bytes(row["nonce"]), bytes(row["ciphertext"]))
 
 
-def list_secret_names(conn: sqlite3.Connection) -> list[str]:
-    """Return stored secret names (never values)."""
+def delete_secret(conn: sqlite3.Connection, name: str) -> bool:
+    """Delete a secret by name. Returns True if a row was removed."""
+    with write_tx(conn):
+        cur = conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+    return cur.rowcount > 0
+
+
+def list_secret_names(conn: sqlite3.Connection, *, include_reserved: bool = False) -> list[str]:
+    """Return stored secret names (never values). Excludes reserved namespaces by default."""
     rows = conn.execute("SELECT name FROM secrets ORDER BY name").fetchall()
-    return [str(r["name"]) for r in rows]
+    names = [str(r["name"]) for r in rows]
+    if include_reserved:
+        return names
+    return [n for n in names if not is_reserved_secret_name(n)]
 
 
 def mask_pan(pan: str | None) -> str:

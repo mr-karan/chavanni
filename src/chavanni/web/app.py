@@ -39,6 +39,7 @@ from chavanni.web.restore_coordinator import (
     sweep_orphaned_upload_dirs,
 )
 from chavanni.web.routes import (
+    alerts,
     analytics,
     auth,
     exports,
@@ -400,11 +401,26 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def _request_validation_error(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        errors = _json_safe_error_value(exc.errors())
+        if request.url.path.startswith("/api/alerts/webhook") and isinstance(errors, list):
+            sanitized = []
+            for err in errors:
+                if isinstance(err, dict):
+                    sanitized.append(
+                        {
+                            k: v
+                            for k, v in err.items()
+                            if k not in ("input", "ctx")
+                        }
+                    )
+                else:
+                    sanitized.append(err)
+            errors = sanitized
         return JSONResponse(
             status_code=422,
-            content={"detail": _json_safe_error_value(exc.errors())},
+            content={"detail": errors},
         )
 
     restore_coordinator = RestoreCoordinator(
@@ -468,6 +484,7 @@ def create_app(
     app.include_router(analytics.router)
     app.include_router(imports.router)
     app.include_router(review.router)
+    app.include_router(alerts.router)
     app.include_router(portfolio.actions_router)
     app.include_router(jobs.router)
     app.include_router(portfolio.notes_router)

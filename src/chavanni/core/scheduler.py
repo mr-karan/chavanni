@@ -75,6 +75,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="15 19 * * 1-5",
     ),
     ScheduledJobSpec(
+        job_name="evaluate-alerts",
+        slug="evaluate_alerts",
+        label="Daily alert rules",
+        description="Check portfolio, tax, feed & review rules and update Inbox alerts",
+        default_enabled="true",
+        default_cron="0 9 * * *",
+    ),
+    ScheduledJobSpec(
         job_name="backup",
         slug="backup",
         label="Daily database backup",
@@ -535,8 +543,32 @@ class SchedulerLoop:
         conn = connect_rw(self.config.db_path)
         try:
             due = self.due_jobs(conn, now_ist)
+            from chavanni.core.alerts import has_due_alert_deliveries
+
+            has_due_deliveries = has_due_alert_deliveries(conn)
         finally:
             conn.close()
+
+        # Run due alert webhook delivery retries even when no cron jobs are due.
+        if has_due_deliveries and "deliver-alerts" not in self._active_jobs:
+            self._active_jobs.add("deliver-alerts")
+
+            def _deliver_alerts_bg() -> None:
+                from chavanni.core.alerts import deliver_due_alerts
+
+                try:
+                    deliver_due_alerts(self.config)
+                except Exception:
+                    _emit(
+                        "[scheduler] alert delivery sweep failed.",
+                        emit_stdout=self._emit_stdout,
+                        is_error=True,
+                    )
+                finally:
+                    self._active_jobs.discard("deliver-alerts")
+
+            self._spawn("sched-deliver-alerts", _deliver_alerts_bg)
+
         first = self._last_tick is None
         self._last_tick = now_ist
         for job_name, scheduled in due:

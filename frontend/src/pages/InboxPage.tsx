@@ -8,6 +8,7 @@ import type { InboxPageProps, InboxSubTab } from "../lib/inbox";
 export type { InboxSubTab } from "../lib/inbox";
 
 const InboxReviewTab = React.lazy(() => import("../components/inbox/InboxReviewTab"));
+const InboxAlertsTab = React.lazy(() => import("../components/inbox/InboxAlertsTab"));
 
 export const InboxPage: React.FC<InboxPageProps> = ({
   imports,
@@ -17,9 +18,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   activeSubTab,
   pendingReviewCount = 0,
   reviewQueueVersion = "",
+  activeAlertCount = 0,
+  alertsVersion = "",
   onChangeSubTab,
   onReviewMutated,
   onQueueStatus,
+  onAlertsStatus,
   privacy,
   sampleMode = false,
   onPreview,
@@ -31,7 +35,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 }) => {
   const s = useInboxImport({ onPreview, onRereadImport, onCommit, onBatchComplete, pans });
   const [localSubTab, setLocalSubTab] = useState<InboxSubTab>(
-    pendingReviewCount > 0 ? "review" : "upload"
+    pendingReviewCount > 0 ? "review" : activeAlertCount > 0 ? "alerts" : "upload"
   );
   const subTab = activeSubTab ?? localSubTab;
   const setSubTab = (next: InboxSubTab) => {
@@ -47,6 +51,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           {(
             [
               ["review", pendingReviewCount > 0 ? `To review (${pendingReviewCount})` : "To review"],
+              ["alerts", activeAlertCount > 0 ? `Alerts (${activeAlertCount})` : "Alerts"],
               ["upload", "Import"],
               ["history", `History (${imports.length})`],
             ] as const
@@ -93,6 +98,23 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             reviewQueueVersion={reviewQueueVersion}
             onMutated={onReviewMutated}
             onQueueStatus={onQueueStatus}
+          />
+        </Suspense>
+      )}
+
+      {subTab === "alerts" && (
+        <Suspense
+          fallback={
+            <div className="cv-card p-6 text-[13px] text-[var(--cv-ink-muted)]">
+              Loading alerts…
+            </div>
+          }
+        >
+          <InboxAlertsTab
+            privacy={privacy}
+            sampleMode={sampleMode}
+            alertsVersion={alertsVersion}
+            onAlertsStatus={onAlertsStatus}
           />
         </Suspense>
       )}

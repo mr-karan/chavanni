@@ -402,6 +402,31 @@ def _run_propose_corporate_actions(conn: sqlite3.Connection, _cfg: Config) -> di
     return run_corporate_action_proposer(conn)
 
 
+def _run_evaluate_alerts(conn: sqlite3.Connection, cfg: Config) -> dict[str, object]:
+    from chavanni.core.alert_rules import evaluate_alert_rules
+    from chavanni.core.alerts import deliver_due_alerts
+    from chavanni.core.data_mode import read_active_mode
+
+    eval_summary = evaluate_alert_rules(conn, cfg, already_locked=True)
+    deliv_summary = {"attempted": 0, "delivered": 0, "failed": 0, "retried": 0, "blocked_privacy": 0}
+    if not cfg.sample_mode and read_active_mode(cfg) != "sample":
+        deliv_summary = deliver_due_alerts(cfg)
+    return {
+        **eval_summary,
+        "delivery_attempted": deliv_summary["attempted"],
+        "delivery_delivered": deliv_summary["delivered"],
+        "delivery_failed": deliv_summary["failed"],
+        "delivery_retried": deliv_summary["retried"],
+        "delivery_blocked_privacy": deliv_summary["blocked_privacy"],
+    }
+
+
+def _run_deliver_alerts(_conn: sqlite3.Connection, cfg: Config) -> dict[str, object]:
+    from chavanni.core.alerts import deliver_due_alerts
+
+    return dict(deliver_due_alerts(cfg, already_locked=True))
+
+
 JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-nav": lambda conn, cfg: _sync_nav_with_nps(conn, cfg),
     "sync-nps-nav": lambda conn, _cfg: sync_nps_nav(conn),
@@ -410,6 +435,8 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-bhavcopy": lambda conn, _cfg: sync_nse_bhavcopy(conn),
     "sync-corporate-actions": _run_sync_corporate_actions,
     "propose-corporate-actions": _run_propose_corporate_actions,
+    "evaluate-alerts": _run_evaluate_alerts,
+    "deliver-alerts": _run_deliver_alerts,
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
     "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),

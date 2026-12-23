@@ -288,8 +288,9 @@ REBUILT_FROM_FEED_TABLES: frozenset[str] = frozenset()
 LEFT_OUT_TABLES: dict[str, str] = {
     "job_runs": "Operational job history; feeds and backups rebuild their own runs after import.",
     "secrets": (
-        "Saved CAS passwords are encrypted with the master key; use the encrypted full backup "
-        "(database, master key and raw statements) to restore them, not the plain ledger export."
+        "Saved CAS passwords and alert webhook credentials are encrypted with the master key; use "
+        "the encrypted full backup (database, master key and raw statements) to restore them, not "
+        "the plain ledger export."
     ),
     "webauthn_credentials": (
         "Passkeys are authentication state tied to the address the app runs at; the encrypted full "
@@ -321,6 +322,21 @@ LEFT_OUT_TABLES: dict[str, str] = {
     ),
     "nse_bhavcopy_isins": (
         "Latest NSE bhavcopy ISIN membership cache for BSE-only detection; rebuilt from NSE syncs."
+    ),
+    "alerts": (
+        "Operational Inbox alerts; SQLite and encrypted full backups include them, not the plain "
+        "ledger export."
+    ),
+    "alert_rules": (
+        "Local alerting rules configuration; SQLite and encrypted full backups include them, not "
+        "the plain ledger export."
+    ),
+    "alert_webhook_config": (
+        "Local webhook delivery configuration paired with encrypted secrets; encrypted full "
+        "backups include both, not the plain ledger export."
+    ),
+    "alert_deliveries": (
+        "Operational webhook delivery attempts and retry state; not part of the user's ledger."
     ),
 }
 

@@ -71,7 +71,12 @@ from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_for_id
 from chavanni.core.permissions import PRIVATE_DIR_MODE, PRIVATE_FILE_MODE
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
-from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
+from chavanni.core.secrets import (
+    SecretKeyError,
+    is_reserved_secret_name,
+    list_secret_names,
+    set_secret,
+)
 from chavanni.core.settings import (
     create_mcp_token,
     get_effective_app_settings,
@@ -768,6 +773,11 @@ def save_secret(body: SecretSetRequest, request: Request, conn: DbDep) -> dict:
             status_code=400,
             detail="Secret name may only contain letters, digits, '.', '_', and '-' (max 128 chars).",
         )
+    if is_reserved_secret_name(name):
+        raise HTTPException(
+            status_code=400,
+            detail="This secret namespace is reserved for alert webhook settings.",
+        )
     try:
         set_secret(conn, cfg, name, body.value)
     except SecretKeyError as exc:
@@ -782,6 +792,11 @@ def delete_secret(name: str, request: Request, conn: DbDep) -> dict:
     clean_name = name.strip()
     if not _SECRET_NAME_RE.match(clean_name):
         raise HTTPException(status_code=400, detail="Invalid secret name.")
+    if is_reserved_secret_name(clean_name):
+        raise HTTPException(
+            status_code=400,
+            detail="This secret namespace is reserved for alert webhook settings.",
+        )
     with write_tx(conn):
         cur = conn.execute("DELETE FROM secrets WHERE name = ?", (clean_name,))
     if cur.rowcount == 0:
