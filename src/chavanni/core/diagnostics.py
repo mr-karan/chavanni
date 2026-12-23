@@ -189,10 +189,13 @@ def _load_known_identifiers(real_config: Config) -> tuple[tuple[str, ...], tuple
         pans: list[str] = []
         prans: list[str] = []
         try:
-            for row in conn.execute("SELECT pan FROM pans WHERE pan IS NOT NULL"):
-                val = str(row[0]).strip().upper()
-                if val:
-                    pans.append(val)
+            from chavanni.core.pans import pan_rows
+
+            for row in pan_rows(conn):
+                if row["pan"]:
+                    val = str(row["pan"]).strip().upper()
+                    if val:
+                        pans.append(val)
         except Exception:
             pass
         try:

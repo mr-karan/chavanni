@@ -194,7 +194,12 @@ def test_real_encrypted_monthly_cas_adding_purchase_auto_applies_persists_reread
         # Raw bytes persisted atomically with 0o600 permissions
         persisted = cfg.imports_dir / month2_sha
         assert persisted.exists()
-        assert persisted.read_bytes() == month2_pdf
+        stored = persisted.read_bytes()
+        assert stored.startswith(b"CHAVANNI-RAW-V1\n") and month2_pdf not in stored
+        from chavanni.core.secrets import load_master_key
+        from chavanni.core.storage_crypto import StorageKey, read_raw_file
+
+        assert read_raw_file(persisted, StorageKey(load_master_key(cfg))) == month2_pdf
         if os.name == "posix":
             assert stat.S_IMODE(persisted.stat().st_mode) == 0o600
 

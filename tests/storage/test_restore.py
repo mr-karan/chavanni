@@ -11,6 +11,7 @@ import pytest
 
 from chavanni.cli.main import main as cli_main
 from chavanni.core.config import Config
+from chavanni.core.db.backup import write_checked_backup
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.db.restore import (
@@ -192,7 +193,12 @@ def test_corrupt_backup_is_refused(tmp_path: Path) -> None:
 
 def test_newer_schema_backup_is_refused(tmp_path: Path) -> None:
     cfg = _setup(tmp_path)
-    backup = _take_backup(cfg, tmp_path)
+    backup = tmp_path / "newer-schema.db"
+    conn = connect_rw(cfg.db_path)
+    try:
+        write_checked_backup(conn, backup)
+    finally:
+        conn.close()
     conn = sqlite3.connect(str(backup))
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
     conn.close()
@@ -301,6 +307,8 @@ def test_restore_into_empty_data_dir(tmp_path: Path) -> None:
     before = _snapshot(cfg.db_path)
 
     fresh = Config.load(data_dir=tmp_path / "fresh", config_dir=tmp_path / "cfg2")
+    fresh.config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cfg.config_dir / "master.key", fresh.config_dir / "master.key")
     result = restore_database(fresh, backup)
     assert result.saved_current is None
     assert _snapshot(fresh.db_path) == before
@@ -345,6 +353,12 @@ def test_backup_with_different_page_size_is_restored(tmp_path: Path) -> None:
     cfg = _setup(tmp_path)
     backup = _take_backup(cfg, tmp_path)
     before = _snapshot(cfg.db_path)
+    from chavanni.core.secrets import load_master_key
+    from chavanni.core.storage_crypto import StorageKey, decrypt_backup_bytes
+
+    backup.write_bytes(
+        decrypt_backup_bytes(StorageKey(load_master_key(cfg)), backup.read_bytes())
+    )
     conn = sqlite3.connect(str(backup), isolation_level=None)
     live_page = 4096
     other = 8192 if live_page != 8192 else 16384

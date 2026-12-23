@@ -54,7 +54,7 @@ def env(tmp_path: Path):
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     _, _, full = create_mcp_token(conn, "full access")
     _, _, only_a = create_mcp_token(conn, "A only", allowed_pan_ids=[ids[PAN_A]])
     _, _, only_b = create_mcp_token(conn, "B only", allowed_pan_ids=[ids[PAN_B]])
@@ -103,12 +103,21 @@ def _call(client: TestClient, token: str, tool: str, args: dict | None = None) -
 
 def _markers_of_b(conn: sqlite3.Connection) -> list[str]:
     """Text that only appears in the other family member's data."""
-    out = [r[0] for r in conn.execute("SELECT external_id FROM accounts WHERE owner_pan = ?", (PAN_B,))]
+    from chavanni.core.pans import pan_db_value
+
+    out = [
+        r[0]
+        for r in conn.execute(
+            "SELECT external_id FROM accounts WHERE owner_pan = ?", (pan_db_value(conn, PAN_B),)
+        )
+    ]
     out += ["Meera", PAN_B, PAN_B[-4:]]
     return out
 
 
 def _b_only_instruments(conn: sqlite3.Connection) -> list[int]:
+    from chavanni.core.pans import pan_db_value
+
     rows = conn.execute(
         """
         SELECT DISTINCT e.instrument_id FROM ledger_events e JOIN accounts a ON a.id = e.account_id
@@ -117,7 +126,7 @@ def _b_only_instruments(conn: sqlite3.Connection) -> list[int]:
               SELECT e2.instrument_id FROM ledger_events e2 JOIN accounts a2 ON a2.id = e2.account_id
               WHERE a2.owner_pan = ?)
         """,
-        (PAN_B, PAN_A),
+        (pan_db_value(conn, PAN_B), pan_db_value(conn, PAN_A)),
     ).fetchall()
     return [int(r[0]) for r in rows]
 
@@ -309,7 +318,11 @@ def test_job_status_still_works_for_limited_tokens(env) -> None:
 
 def test_pan_limit_survives_a_pan_being_renamed_but_fails_closed_if_it_vanishes(env) -> None:
     conn, client = env["conn"], env["client"]
-    conn.execute("UPDATE pans SET label = 'Renamed' WHERE pan = ?", (PAN_A,))
+    from chavanni.core.pans import pan_db_value
+
+    conn.execute(
+        "UPDATE pans SET label = 'Renamed' WHERE pan = ?", (pan_db_value(conn, PAN_A),)
+    )
     _, _, pans = _call(client, env["a"], "list_pans")
     assert [p["label"] for p in pans] == ["Renamed"]
     conn.execute("UPDATE mcp_tokens SET allowed_pan_ids = '[\"p999999999999\"]' WHERE token_prefix = ?", (env["a"][:12],))
@@ -472,7 +485,11 @@ def test_cli_creates_expiring_limited_tokens_and_lists_them(
     cli_main.main(["seed-demo"])
     cfg = Config.load()
     conn = connect_rw(cfg.db_path)
-    pan_id = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)).fetchone()[0]
+    from chavanni.core.pans import pan_db_value
+
+    pan_id = conn.execute(
+        "SELECT pan_id FROM pans WHERE pan = ?", (pan_db_value(conn, PAN_A),)
+    ).fetchone()[0]
     conn.close()
     capsys.readouterr()
 

@@ -216,7 +216,11 @@ def record_user_action(
     that is the highest number ever used, even if its import was undone since).
     """
     assert kind in ACTION_KINDS
-    text = json.dumps({**content, "states": account_states(conn)}, sort_keys=True)
+    from chavanni.core.storage_crypto import storage_key_for_conn
+
+    key = storage_key_for_conn(conn, create=False)
+    payload = {**content, "states": account_states(conn)}
+    text = json.dumps(key.protect_obj(payload) if key is not None else payload, sort_keys=True)
     sha = content_checksum(text)
     after = commits_so_far(conn)
     seq = next_seq(conn, "user_actions")

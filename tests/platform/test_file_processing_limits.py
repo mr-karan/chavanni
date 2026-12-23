@@ -38,7 +38,7 @@ def _setup(tmp_path: Path) -> tuple[Config, Any, TestClient, str, str]:
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
     sess = create_session(conn, scope="full")
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
     return cfg, conn, client, sess.session_id, ids[PAN_A]
@@ -195,13 +195,13 @@ def test_limited_mcp_token_cannot_tell_hidden_from_missing(tmp_path: Path) -> No
     cfg, conn, client, _session, pan_a_id = _setup(tmp_path)
     _, _, full = create_mcp_token(conn, "full")
     _, _, limited = create_mcp_token(conn, "A only", allowed_pan_ids=[pan_a_id])
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     a_inst = {
         int(r[0])
         for r in conn.execute(
             "SELECT DISTINCT e.instrument_id FROM ledger_events e JOIN accounts a ON a.id=e.account_id "
             "WHERE a.owner_pan = ?",
-            (PAN_A,),
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN_A),),
         )
     }
     b_inst = {
@@ -209,7 +209,7 @@ def test_limited_mcp_token_cannot_tell_hidden_from_missing(tmp_path: Path) -> No
         for r in conn.execute(
             "SELECT DISTINCT e.instrument_id FROM ledger_events e JOIN accounts a ON a.id=e.account_id "
             "WHERE a.owner_pan = ?",
-            (PAN_B,),
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN_B),),
         )
     }
     hidden_inst = sorted(b_inst - a_inst)

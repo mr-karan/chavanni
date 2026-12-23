@@ -288,9 +288,12 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
             for r in conn.execute("SELECT * FROM statement_account_lists")
         )
     )
+    from chavanni.core.pans import pan_by_db_value
+
+    pan_map = pan_by_db_value(conn)
     accounts = {
         int(r["id"]): (
-            r["owner_pan"],
+            pan_map.get(str(r["owner_pan"]), r["owner_pan"]) if r["owner_pan"] else None,
             str(r["kind"]),
             str(r["institution"] or ""),
             str(r["external_id"] or ""),
@@ -301,9 +304,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         int(r["id"]): str(r["name"])
         for r in conn.execute("SELECT id, name FROM instruments")
     }
-    pan_labels = {
-        str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
-    }
+    pan_labels = {str(r["pan"]): str(r["label"]) for r in __import__("chavanni.core.pans", fromlist=["pan_rows"]).pan_rows(conn)}
     # Two equal rows can be paired with different partners, which no comparison of rows shows, so
     # compare the replay too: every lot and every sale with the purchase it used, one by one. Which
     # purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split,
@@ -662,7 +663,15 @@ def reread_import_preview(
             f"The saved file for import #{import_file_id} ({row['filename']}) is no longer in the "
             "imports folder. Upload the file again to preview it."
         )
-    raw_bytes = saved_path.read_bytes()
+    from chavanni.core.storage_crypto import read_raw_file, storage_key_for_conn
+
+    try:
+        raw_bytes = read_raw_file(saved_path, storage_key_for_conn(conn, create=False))
+    except Exception as exc:
+        raise IngestionError(
+            f"The saved file for import #{import_file_id} ({row['filename']}) has changed since it "
+            "was imported (its hash differs or it could not be read). Upload the file again to preview it."
+        ) from exc
     if hashlib.sha256(raw_bytes).hexdigest() != str(row["sha256"]):
         raise IngestionError(
             f"The saved file for import #{import_file_id} ({row['filename']}) has changed since it "
@@ -737,8 +746,16 @@ def reread_import_preview(
             if commit.mapping:
                 saved_mapping = dict(commit.mapping)
 
+        from chavanni.core.pans import pan_by_db_value
+
+        pan_map = pan_by_db_value(conn)
         active_rows = {
-            int(r["id"]): r
+            int(r["id"]): {
+                **dict(r),
+                "owner_pan": pan_map.get(str(r["owner_pan"]), r["owner_pan"])
+                if r["owner_pan"]
+                else None,
+            }
             for r in conn.execute(
                 "SELECT id, owner_pan, status, kind, institution, external_id "
                 "FROM accounts WHERE status = 'active'"
@@ -999,6 +1016,9 @@ def commit_reread_import(
     body_overrides = {
         str(k): int(v) for k, v in (account_overrides or {}).items() if v is not None
     }
+    from chavanni.core.pans import pan_by_db_value
+
+    pan_map = pan_by_db_value(conn)
     effective_pins: dict[str, int] = {}
     for key, target in context.account_pins.items():
         if key in body_overrides and int(body_overrides[key]) != int(target):
@@ -1008,7 +1028,11 @@ def commit_reread_import(
         ).fetchone()
         if row is None or row["status"] != "active":
             continue
-        owner = str(row["owner_pan"]).strip().upper() if row["owner_pan"] else None
+        owner = (
+            pan_map.get(str(row["owner_pan"]), str(row["owner_pan"])).strip().upper()
+            if row["owner_pan"]
+            else None
+        )
         explicit = body_confirmations.get(key)
         if explicit:
             if owner:
@@ -1113,7 +1137,12 @@ def commit_reread_import(
     config.ensure_dirs()
     raw_dest = guard_sample_write(config, config.imports_dir / preview.file_sha256)
     if not raw_dest.exists():
-        raw_dest.write_bytes(raw_bytes)
+        from chavanni.core.storage_crypto import (
+            require_storage_key_for_conn,
+            write_encrypted_raw_file,
+        )
+
+        write_encrypted_raw_file(raw_dest, raw_bytes, require_storage_key_for_conn(conn, create=True))
     return outcome.result
 
 

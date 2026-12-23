@@ -219,6 +219,7 @@ class PanInfo:
     is_primary: bool
     # Opaque URL-safe id (p<12 digits>); never the PAN.
     pan_id: str = ""
+    masked: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -275,6 +275,10 @@ EXPORTED_TABLES = frozenset(
 # its reason. The schema guard test fails if a table gets a column that is neither in its archive
 # column list nor listed here.
 LEFT_OUT_COLUMNS: dict[str, dict[str, str]] = {
+    "pans": {
+        "pan_masked": "Derived from the full pan when the archive is imported.",
+        "pan_enc": "Derived from the full pan and the destination installation key on import.",
+    },
     "ledger_events": {
         "detail": (
             "Written as detail_json; its named fields (employee_amount, employer_amount, "

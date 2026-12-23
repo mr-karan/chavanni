@@ -1252,9 +1252,9 @@ def _run_command(
         try:
             rows = run_read_only(
                 cfg.db_path,
-                lambda conn: conn.execute(
-                    "SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label"
-                ).fetchall(),
+                lambda conn: __import__(
+                    "chavanni.core.pans", fromlist=["pan_rows"]
+                ).pan_rows(conn),
             )
         except sqlite3.Error as exc:
             message = str(exc)

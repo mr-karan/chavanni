@@ -70,6 +70,9 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
     """
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.row_factory = sqlite3.Row
+    from chavanni.core.storage_crypto import copy_key_context
+
+    copy_key_context(conn, db)
     db.execute("PRAGMA foreign_keys = ON")
     for sql_file in sorted(migrations.MIGRATIONS_DIR.glob("*.sql")):
         for stmt in migrations.split_statements(sql_file.read_text(encoding="utf-8")):
@@ -328,7 +331,14 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
     if content_checksum(content_text) != row["content_sha"]:
         raise _damaged_commit(file_id)
     try:
+        from chavanni.core.storage_crypto import storage_key_for_conn
+
         content = json.loads(content_text)
+        key = storage_key_for_conn(conn, create=False)
+        if key is not None:
+            content = key.unprotect_obj(content)
+        elif "enc:v1:" in content_text:
+            raise ValueError("encrypted history without key")
         statement = statement_from_json(
             content["statement"],
             source_kind=file_row["source_kind"],
@@ -360,7 +370,7 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             ),
             joint_copies=frozenset(str(k) for k in content["joint_copies"]),
         )
-    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RuntimeError):
         raise _damaged_commit(file_id) from None
     # The accounts and instruments it names may be gone from this database since.
     for table, ids in (
@@ -395,7 +405,14 @@ def _load_actions(conn: sqlite3.Connection, scope: list[int]) -> list[_StoredAct
             if content_checksum(r["content"]) != r["content_sha"]:
                 raise _damaged_action()
             try:
+                from chavanni.core.storage_crypto import storage_key_for_conn
+
                 content = json.loads(r["content"])
+                key = storage_key_for_conn(conn, create=False)
+                if key is not None:
+                    content = key.unprotect_obj(content)
+                elif "enc:v1:" in str(r["content"]):
+                    raise ValueError("encrypted action without key")
                 states = _parse_states(content.pop("states"))
                 found.append(
                     _StoredAction(
@@ -409,7 +426,7 @@ def _load_actions(conn: sqlite3.Connection, scope: list[int]) -> list[_StoredAct
                         account_states=states,
                     )
                 )
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RuntimeError):
                 raise _damaged_action() from None
     return found
 
@@ -854,10 +871,13 @@ class _Replay:
         """The accounts as they were when a file was imported or the user did something (PAN, active
         or superseded): which rows are beside which was decided then, and a PAN the user has moved an
         account to since, or an account retired, is no reason for another answer."""
+        from chavanni.core.pans import pan_db_value
+
         for account_id, (pan, status, superseded_by) in states.items():
+            db_pan = pan_db_value(self.db, pan) if pan else pan
             self.db.execute(
                 "UPDATE accounts SET owner_pan = ?, status = ?, superseded_by = ? WHERE id = ?",
-                (pan, status, superseded_by, account_id),
+                (db_pan, status, superseded_by, account_id),
             )
 
     def _answered_row(self, saved: str | None, clashing: tuple[int, ...]) -> int | None:

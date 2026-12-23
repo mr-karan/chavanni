@@ -1584,10 +1584,12 @@ def _preview_transaction_change_set(
         cid: str | None = None
         sibling_ids: list[int] = []
         if row is not None:
+            from chavanni.core.pans import decrypt_pan_value
+
             touched_inst_ids.add(int(row["instrument_id"]))
             touched_fys.add(indian_fy(date.fromisoformat(str(row["trade_date"]))))
             if row["owner_pan"]:
-                touched_pans.add(str(row["owner_pan"]))
+                touched_pans.add(str(decrypt_pan_value(conn, row["owner_pan"])))
             det = _detail_dict(row["detail"])
             if det.get("nps_scheme_change") and det.get("change_id"):
                 cid = str(det["change_id"]).strip()
@@ -1654,9 +1656,11 @@ def _preview_transaction_change_set(
                 if row is not None
                 else None
             )
-            owner_pan_masked = (
-                mask_pan(row["owner_pan"]) if row is not None and row["owner_pan"] else None
-            )
+            owner_pan_masked = None
+            if row is not None and row["owner_pan"]:
+                from chavanni.core.pans import decrypt_pan_value
+
+                owner_pan_masked = mask_pan(decrypt_pan_value(conn, row["owner_pan"]))
             before_snap = _row_snapshot_values(row) if row is not None else None
 
             base_effect: dict[str, Any] = {

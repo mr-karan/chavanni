@@ -139,8 +139,16 @@ def units(conn, isin: str = HDFC, pan: str | None = None) -> Decimal:
 
 
 def active_accounts(conn) -> list[tuple[int, str, str, str, str | None]]:
+    from chavanni.core.pans import decrypt_pan_value
+
     return [
-        (int(r["id"]), r["kind"], r["institution"], r["external_id"], r["owner_pan"])
+        (
+            int(r["id"]),
+            r["kind"],
+            r["institution"],
+            r["external_id"],
+            decrypt_pan_value(conn, r["owner_pan"]) if r["owner_pan"] else None,
+        )
         for r in conn.execute(
             "SELECT id, kind, institution, external_id, owner_pan FROM accounts "
             "WHERE status = 'active' ORDER BY id"
@@ -409,7 +417,7 @@ def test_each_manual_kind_uses_resolve_account(tmp_path: Path, kind: str, extra:
         rows = conn.execute(
             "SELECT le.account_id FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
             "WHERE le.event_type != 'REVERSAL' AND a.owner_pan = ?",
-            (pan,),
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, pan),),
         ).fetchall()
         assert rows and {int(r[0]) for r in rows} == {int(account_id)}
     conn.close()
@@ -476,7 +484,7 @@ def test_manual_nps_entries_follow_pran_owner_rule(tmp_path: Path) -> None:
         assert "belongs to another PAN" in r5.json()["detail"]
         # Owner was never changed as a side effect.
         owner = conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()[0]
-        assert owner == PAN
+        assert __import__("chavanni.core.pans", fromlist=["decrypt_pan_value"]).decrypt_pan_value(conn, owner) == PAN
     conn.close()
 
 
@@ -971,7 +979,7 @@ def test_epf_file_and_manual_entry_same_account_for_same_person(
     total = conn.execute(
         "SELECT SUM(CAST(le.amount AS REAL)) FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
         "WHERE le.event_type != 'REVERSAL' AND a.owner_pan = ?",
-        (PAN,),
+        (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN),),
     ).fetchone()[0]
     assert total == 1400.0
     conn.close()
@@ -1016,8 +1024,13 @@ def test_edit_and_delete_never_move_an_entry_to_another_account(tmp_path: Path) 
             conn.execute("SELECT account_id FROM ledger_events WHERE id = ?", (new_id,)).fetchone()[0]
         ) == acc_id
         # Even if the account's owner is changed, editing and deleting stay on that account.
+        from chavanni.core.pans import pan_db_value
+
         with write_tx(conn):
-            conn.execute("UPDATE accounts SET owner_pan = ? WHERE id = ?", (OTHER_PAN, acc_id))
+            conn.execute(
+                "UPDATE accounts SET owner_pan = ? WHERE id = ?",
+                (pan_db_value(conn, OTHER_PAN), acc_id),
+            )
         r = client.patch(
             f"/api/events/{new_id}",
             json={"quantity": "13", "amount": "1300", "price": "100"},

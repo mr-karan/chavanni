@@ -293,13 +293,11 @@ def _restricted_allowed_pans(
         return None
     if not eff_scope.allowed_pan_ids:
         return set()
-    marks = ",".join("?" for _ in eff_scope.allowed_pan_ids)
+    from chavanni.core.pans import pan_rows
+
+    allowed_ids = set(str(x) for x in eff_scope.allowed_pan_ids)
     return {
-        str(r["pan"]).upper()
-        for r in conn.execute(
-            f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-            tuple(eff_scope.allowed_pan_ids),
-        )
+        str(r["pan"]).upper() for r in pan_rows(conn) if str(r["pan_id"]) in allowed_ids
     }
 
 
@@ -1129,14 +1127,18 @@ def create_ext_read_service(
         if scope.allowed_pan_ids is None:
             return ledger
         wanted = set(scope.allowed_pan_ids)
+        from chavanni.core.pans import pan_rows
+
         allowed = {
-            str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted
+            str(r["pan"]) for r in pan_rows(conn) if str(r["pan_id"]) in wanted
         }
         restricted = restrict_ledger(ledger, allowed)
         owned: set[int] = set()
         if allowed:
+            from chavanni.core.pans import pan_db_value
+
             marks = ",".join("?" * len(allowed))
-            params = sorted(allowed)
+            params = sorted(pan_db_value(conn, p) for p in allowed)
             for row in conn.execute(
                 f"""
                 SELECT DISTINCT le.instrument_id FROM ledger_events le

@@ -79,7 +79,10 @@ def test_pan_in_the_file_counts_even_when_the_request_sends_another(
     ravi = zerodha(("RELIANCE", REL, "2026-04-01", "buy", "1", "100.00", ""))
     _import(conn, cfg, ravi, "ravi.csv", pan=OTHER_PAN)
     ravi_account = int(
-        conn.execute("SELECT id FROM accounts WHERE owner_pan = ?", (OTHER_PAN,)).fetchone()[0]
+        conn.execute(
+            "SELECT id FROM accounts WHERE owner_pan = ?",
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, OTHER_PAN),),
+        ).fetchone()[0]
     )
     upload = {"file": (name, raw, "text/csv")}
     with client_for(cfg, conn) as client:

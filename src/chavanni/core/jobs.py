@@ -59,14 +59,21 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
 
     ensure_private_dir(daily_dir)
     ensure_private_dir(monthly_dir)
+    from chavanni.core.secrets import ensure_master_key
+    from chavanni.core.storage_crypto import StorageKey
+
+    storage_key = StorageKey(ensure_master_key(config))
+
+    def _write(src, target):
+        return write_checked_backup(src, target, key=storage_key)
 
     dest = guard_sample_write(config, daily_dir / f"chavanni-{today.isoformat()}.db")
-    write_checked_backup(conn, dest)
+    _write(conn, dest)
 
     # Monthly snapshot copy on 1st of month or if current month snapshot missing
     month_dest = guard_sample_write(config, monthly_dir / f"chavanni-{today.strftime('%Y-%m')}.db")
     if not month_dest.exists():
-        write_checked_backup(conn, month_dest)
+        _write(conn, month_dest)
 
     # Retention: 14 daily, 12 monthly (only files this app named).
     daily_files = sorted(
@@ -120,7 +127,7 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
                 install_id,
                 "daily",
                 today.isoformat(),
-                write_checked_backup,
+                _write,
             )
             # The folder can vanish between the daily and monthly copy: check its marker again.
             ensure_second_folder_ready(folder, config)
@@ -131,7 +138,7 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
                 install_id,
                 "monthly",
                 today.strftime("%Y-%m"),
-                write_checked_backup,
+                _write,
             )
             prune_own_copies(folder / "daily", SECOND_DAILY_RE, 14, install_id)
             prune_own_copies(folder / "monthly", SECOND_MONTHLY_RE, 12, install_id)

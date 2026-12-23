@@ -94,7 +94,7 @@ Backups live under `<data_dir>/backups/`:
 | `pre-upgrade/` | desktop app starting on a newer version | all |
 | `pre-restore/` | `chavanni restore` | all |
 
-Local copies use SQLite's online backup API and pass `PRAGMA integrity_check`. Daily, monthly, and second-folder copies are **database only** — they do not include the master key (so saved CAS passwords will not work), `config.toml`, or raw statements. Use an encrypted full backup to move or fully recover those.
+Local copies use SQLite's online backup API, pass `PRAGMA integrity_check`, and are written as authenticated AES-256-GCM containers encrypted with this installation's `master.key` (never as plain SQLite files). Daily, monthly, and second-folder copies are **database only** — they do not include the master key (so saved CAS passwords and encrypted PANs cannot be read without it), `config.toml`, or raw statements. Keep your master key safe or use an encrypted full backup (which contains it) to move or fully recover an installation. Restoring an encrypted scheduled backup without the matching master key is refused before the live database is touched.
 
 If the database being replaced is damaged, its files are copied unchecked into `pre-restore/chavanni-pre-restore-<time>-unverified/` with a warning. A failing migration retry reuses an unchanged checked pre-migration copy.
 
@@ -120,7 +120,7 @@ If the database being replaced is damaged, its files are copied unchecked into `
    The same command accepts a `pre-migration` file (run `chavanni migrate` afterwards if older) or a `pre-restore` bundle folder (to undo a restore).
 3. Start the app again.
 
-Restore checks that the file is readable SQLite, passes `PRAGMA integrity_check`, is a Chavanni database, and is not from a newer version. An older backup is upgraded on staging. Restore replaces the database, master key, config, installation id, and statements atomically: current state is saved to `pre-restore/`, then files are swapped by rename. Failure or Ctrl+C rolls back; a killed process is finished or undone on next start. The original backup is never modified.
+Restore checks that the file decrypts with this installation's master key (when encrypted), passes the SQLite integrity check, is a Chavanni database, and is not from a newer version. An older backup is upgraded on staging; legacy plaintext PANs, history records, statements and backups are encrypted during the schema v9 upgrade. Restore replaces the database, master key, config, installation id, and statements atomically: current state is saved to `pre-restore/`, then files are swapped by rename. Failure or Ctrl+C rolls back; a killed process is finished or undone on next start. The original backup is never modified.
 
 ### Second backup folder
 
@@ -130,7 +130,7 @@ A `.chavanni-backup-folder` marker carrying this installation's id is written **
 
 ### Raw statements
 
-Raw files are kept unencrypted (owner-only `0600`) under `<data_dir>/imports/`, named by SHA-256. They are never deleted automatically. Settings shows path, count, and size. They are included in encrypted full backups but not in the plain ledger CSV export.
+Raw files are stored encrypted (AES-256-GCM, owner-only `0600`) under `<data_dir>/imports/`, named by the SHA-256 of the original bytes. Re-read and recipe contribution decrypt them in memory. They are never deleted automatically. Settings shows path, count, and size. They are included in encrypted full backups (and legacy plaintext statement files are encrypted during upgrade), but not in the plain ledger CSV export.
 
 ### Encrypted full backup and recovery
 

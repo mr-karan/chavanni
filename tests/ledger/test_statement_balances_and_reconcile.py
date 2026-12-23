@@ -1535,7 +1535,7 @@ def test_partial_statement_balance_shows_added_units_and_note_in_api_and_mcp(tmp
     assert api_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
     assert api_ev["cost_known"] is False
     inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0]
-    detail = client.get(f"/api/holdings/{inst_id}?pan_id={conn.execute('SELECT pan_id FROM pans WHERE pan=?',(PAN,)).fetchone()[0]}").json()
+    detail = client.get(f"/api/holdings/{inst_id}?pan_id={conn.execute('SELECT pan_id FROM pans WHERE pan=?',(__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN),)).fetchone()[0]}").json()
     detail_ev = next(e for e in detail["events"] if e["id"] == ev.id)
     assert Decimal(detail_ev["quantity"]) == Decimal("40")
     assert detail_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
@@ -1769,7 +1769,7 @@ def test_bonus_stripping_reason_and_statement_note_appear_once_on_web_and_mcp(tm
     )
     note = "Statement says 150 units, 100 already in your records."
     inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
-    pan_id = str(conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN,)).fetchone()[0])
+    pan_id = str(conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN),)).fetchone()[0])
 
     def check_item(item: dict[str, Any], code: str) -> None:
         reasons = [r["code"] for r in item["quality"]["reasons"]]

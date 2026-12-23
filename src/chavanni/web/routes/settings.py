@@ -353,6 +353,7 @@ def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
     if not _PAN_RE.match(pan):
         raise HTTPException(status_code=400, detail="PAN must match format ABCDE1234F.")
     now = datetime.now(UTC).isoformat()
+    from chavanni.core.pans import ensure_pan
     # A blank label must not fall back to the PAN: labels are shown unmasked in pickers.
     try:
         clean_label = normalize_account_name(body.label, field="Person label")
@@ -362,17 +363,12 @@ def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
     with write_tx(conn):
         if body.is_primary:
             conn.execute("UPDATE pans SET is_primary = 0")
+        db_pan = ensure_pan(conn, pan, now, label=label)
         conn.execute(
-            """
-            INSERT INTO pans (pan, label, is_primary, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(pan) DO UPDATE SET
-                label = excluded.label,
-                is_primary = excluded.is_primary
-            """,
-            (pan, label, 1 if body.is_primary else 0, now),
+            "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
+            (label, 1 if body.is_primary else 0, db_pan),
         )
-        row = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()
+        row = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (db_pan,)).fetchone()
     return PanDto(
         pan=pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=body.is_primary
     )
@@ -388,7 +384,10 @@ def rename_pan(
     clean_pan = pan_for_id(conn, pan_id)
     if clean_pan is None:
         raise HTTPException(status_code=404, detail="PAN not found.")
-    row = conn.execute("SELECT * FROM pans WHERE pan = ?", (clean_pan,)).fetchone()
+    from chavanni.core.pans import pan_db_value
+
+    db_pan = pan_db_value(conn, clean_pan)
+    row = conn.execute("SELECT * FROM pans WHERE pan = ?", (db_pan,)).fetchone()
     is_prim = bool(body.is_primary) if body.is_primary is not None else bool(row["is_primary"])
     try:
         clean_label = normalize_account_name(body.label, field="Person label")
@@ -400,7 +399,7 @@ def rename_pan(
             conn.execute("UPDATE pans SET is_primary = 0")
         conn.execute(
             "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
-            (label, 1 if is_prim else 0, clean_pan),
+            (label, 1 if is_prim else 0, db_pan),
         )
     return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=is_prim)
 
@@ -434,16 +433,14 @@ def reassign_account_pan(
         if account_id not in moved_ids:
             moved_ids.append(account_id)
         moved_ids.sort()
+    from chavanni.core.pans import ensure_pan
+
     with write_tx(conn):
-        if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (new_pan,)).fetchone() is None:
-            conn.execute(
-                "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, 0, ?)",
-                (new_pan, f"Member {new_pan[-4:]}", now),
-            )
+        db_new_pan = ensure_pan(conn, new_pan, now, label=f"Member {new_pan[-4:]}", is_primary_override=0)
         marks = ",".join("?" for _ in moved_ids)
         conn.execute(
             f"UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id IN ({marks})",
-            (new_pan, now, *moved_ids),
+            (db_new_pan, now, *moved_ids),
         )
     return {
         "account_id": account_id,

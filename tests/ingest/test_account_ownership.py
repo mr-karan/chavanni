@@ -168,8 +168,16 @@ def units(conn, isin: str = HDFC, pan: str | None = None) -> Decimal:
 
 
 def active_accounts(conn) -> list[tuple[int, str, str, str, str | None]]:
+    from chavanni.core.pans import decrypt_pan_value
+
     return [
-        (int(r["id"]), r["kind"], r["institution"], r["external_id"], r["owner_pan"])
+        (
+            int(r["id"]),
+            r["kind"],
+            r["institution"],
+            r["external_id"],
+            decrypt_pan_value(conn, r["owner_pan"]) if r["owner_pan"] else None,
+        )
         for r in conn.execute(
             "SELECT id, kind, institution, external_id, owner_pan FROM accounts "
             "WHERE status = 'active' ORDER BY id"
@@ -608,12 +616,14 @@ def test_epf_and_ppf_same_name_get_their_own_account_for_each_person(tmp_path: P
     assert {a[4] for a in epf} == {PAN, OTHER_PAN}
     for pan, amount in ((PAN, "1000"), (OTHER_PAN, "2000")):
         for prefix in ("PPF-SBI", "EPF-EPFO"):
+            from chavanni.core.pans import pan_db_value
+
             client = conn.execute(
                 "SELECT a.external_id, a.owner_pan, le.amount FROM ledger_events le "
                 "JOIN accounts a ON a.id = le.account_id "
                 "WHERE a.status = 'active' AND a.external_id LIKE ? AND a.owner_pan = ? "
                 "AND le.event_type != 'REVERSAL'",
-                (f"{prefix}%", pan),
+                (f"{prefix}%", pan_db_value(conn, pan)),
             ).fetchall()
             assert len(client) == 1
             assert client[0]["amount"] == amount
@@ -1019,8 +1029,10 @@ def test_one_csv_ppf_and_blank_account_two_people(tmp_path: Path) -> None:
         ("PPF-SBI", OTHER_PAN, "ppf", "", "", "Public Provident Fund", "CONTRIBUTION", "2026-04-06", "1", "1", "4", "0"),
     )
     import_file(conn, cfg, raw, "family-ppf.csv")
+    from chavanni.core.pans import decrypt_pan_value
+
     amounts = {
-        r["owner_pan"]: r["total"]
+        decrypt_pan_value(conn, r["owner_pan"]): r["total"]
         for r in conn.execute(
             "SELECT a.owner_pan, SUM(CAST(le.amount AS REAL)) AS total FROM ledger_events le "
             "JOIN accounts a ON a.id = le.account_id WHERE le.event_type != 'REVERSAL' GROUP BY a.owner_pan"
@@ -1183,15 +1195,13 @@ def test_single_demat_number_in_csv_for_another_person_is_refused(tmp_path: Path
 
 
 def _reassign_account(conn, account_id: int, pan: str) -> None:
+    from chavanni.core.pans import ensure_pan
+
     with write_tx(conn):
-        conn.execute(
-            "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) "
-            "VALUES (?, ?, 0, '2026-01-01T00:00:00+00:00')",
-            (pan, f"Member {pan[-4:]}"),
-        )
+        db_pan = ensure_pan(conn, pan, "2026-01-01T00:00:00+00:00", label=f"Member {pan[-4:]}", is_primary_override=0)
         conn.execute(
             "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = '2026-01-01T00:00:00+00:00' WHERE id = ?",
-            (pan, account_id),
+            (db_pan, account_id),
         )
 
 

@@ -583,8 +583,11 @@ def test_zerodha_csv_xlsx_multipan_and_cdsl_cross_reconcile(tmp_path: Path) -> N
         pan_confirmations={u.account_key: "ZZZZZ9999Z" for u in prev_p2.unconfirmed_accounts},
     )
     accs = conn.execute("SELECT external_id, owner_pan FROM accounts ORDER BY id").fetchall()
-    assert ("ZERODHA-PRIMARY", "ABCDE1234F") in [(r["external_id"], r["owner_pan"]) for r in accs]
-    assert ("ZERODHA-999Z", "ZZZZZ9999Z") in [(r["external_id"], r["owner_pan"]) for r in accs]
+    from chavanni.core.pans import decrypt_pan_value
+
+    acc_owners = [(r["external_id"], decrypt_pan_value(conn, r["owner_pan"])) for r in accs]
+    assert ("ZERODHA-PRIMARY", "ABCDE1234F") in acc_owners
+    assert ("ZERODHA-999Z", "ZZZZZ9999Z") in acc_owners
 
     # Now import CDSL Demat CAS for ABCDE1234F -> no double count AND Reconcile matches Zerodha ledger!
     cdsl_model = NSDLCASData(

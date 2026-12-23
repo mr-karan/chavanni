@@ -107,7 +107,11 @@ def test_full_backup_contains_no_plaintext_and_restores_everything_on_empty_fold
         assert get_secret(conn, fresh, "cas_password_primary") == "made-up-cas-password-123"
     finally:
         conn.close()
-    assert (fresh.imports_dir / ("a" * 64)).read_bytes() == b"%PDF-1.4 made-up raw statement bytes for issue 33"
+    from chavanni.core.storage_crypto import StorageKey, read_raw_file
+
+    assert read_raw_file(
+        fresh.imports_dir / ("a" * 64), StorageKey(master_key_path(fresh).read_bytes())
+    ) == b"%PDF-1.4 made-up raw statement bytes for issue 33"
     assert (fresh.config_dir / "config.toml").read_text() == '[web]\nhostname = "chavanni.test"\n'
     assert master_key_path(fresh).read_bytes() == key_bytes
     assert stat.S_IMODE(fresh.db_path.stat().st_mode) == 0o600

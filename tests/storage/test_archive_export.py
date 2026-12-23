@@ -272,18 +272,24 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
     sgbs = [h for h in _json_api(dst_client, "/api/holdings") if h["kind"] == "sgb"]
     assert sgbs == [h for h in _json_api(src_client, "/api/holdings") if h["kind"] == "sgb"]
 
-    # Compare every exported table row-for-row (ignore app_settings marker key added by the import).
+    # Compare every exported table via the portable archive representation (which restores full
+    # PANs and decrypts history), ignoring the app_settings marker key added by the import.
+    from chavanni.core.ledger_export import parse_ledger_export
+
     src_conn = connect_rw(src.db_path)
     dst_conn = connect_rw(dst.db_path)
     try:
+        src_tables = parse_ledger_export(export_ledger_archive(src_conn)).tables
+        dst_tables = parse_ledger_export(export_ledger_archive(dst_conn)).tables
         for table in sorted(EXPORTED_TABLES):
+            a = src_tables.get(table, [])
+            b = dst_tables.get(table, [])
             if table == "app_settings":
-                q = "SELECT * FROM app_settings WHERE key NOT LIKE 'imported_ledger_export:%'"
-            else:
-                q = f"SELECT * FROM {table}"
-            a = sorted(tuple(r) for r in src_conn.execute(q))
-            b = sorted(tuple(r) for r in dst_conn.execute(q))
-            assert b == a, table
+                a = [r for r in a if not str(r.get("key", "")).startswith("imported_ledger_export:")]
+                b = [r for r in b if not str(r.get("key", "")).startswith("imported_ledger_export:")]
+            assert sorted(b, key=lambda r: str(sorted(r.items()))) == sorted(
+                a, key=lambda r: str(sorted(r.items()))
+            ), table
         before_counts = {
             t: dst_conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
             for t in EXPORTED_TABLES

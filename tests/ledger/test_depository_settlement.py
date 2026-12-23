@@ -1513,7 +1513,7 @@ def test_legacy_doubled_database_is_settled_at_read_time_without_writes(env) -> 
     acc = conn.execute(
         "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, created_at) "
         "VALUES ('demat', 'CDSL', ?, ?, 'single', 'active', '2026-11-30')",
-        (BO, PAN),
+        (BO, __import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN)),
     ).lastrowid
     inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (REL,)).fetchone()[0]
     imp = conn.execute(

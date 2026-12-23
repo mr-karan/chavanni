@@ -308,13 +308,15 @@ def own_demat_question_reason(
 # --------------------------------------------------------------------------------------
 
 
-def _account_from_row(r: sqlite3.Row) -> Account:
+def _account_from_row(r: sqlite3.Row, pan_map: dict[str, str] | None = None) -> Account:
+    raw_owner = r["owner_pan"]
+    owner = pan_map.get(str(raw_owner), raw_owner) if raw_owner and pan_map else raw_owner
     return Account(
         id=int(r["id"]),
         kind=str(r["kind"]),
         institution=str(r["institution"] or ""),
         external_id=str(r["external_id"] or ""),
-        owner_pan=r["owner_pan"],
+        owner_pan=owner,
         holding_pattern=str(r["holding_pattern"] or "single"),
         owner_confirmed_at=r["owner_confirmed_at"],
         status=str(r["status"] or "active"),
@@ -323,9 +325,12 @@ def _account_from_row(r: sqlite3.Row) -> Account:
 
 
 def load_accounts(conn: sqlite3.Connection) -> dict[int, Account]:
+    from chavanni.core.pans import pan_by_db_value
+
+    pan_map = pan_by_db_value(conn)
     accounts: dict[int, Account] = {}
     for r in conn.execute("SELECT * FROM accounts ORDER BY id ASC"):
-        acc = _account_from_row(r)
+        acc = _account_from_row(r, pan_map)
         accounts[acc.id] = acc
     return accounts
 

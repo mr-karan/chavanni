@@ -294,6 +294,8 @@ def _draft_from(body: CorporateActionRequest) -> corp_actions.ActionDraft:
 def get_meta(request: Request, conn: DbDep) -> MetaResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    from chavanni.core.pans import pan_rows
+
     pans = [
         PanDto(
             pan=r["pan"],
@@ -301,10 +303,11 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
             label=redact_text(str(r["label"])),
             is_primary=bool(r["is_primary"]),
         )
-        for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
+        for r in pan_rows(conn)
     ]
     from chavanni.core.ledger.account_links import account_links, account_role
     from chavanni.core.log_redaction import register_known_pran
+    from chavanni.core.pans import decrypt_pan_value
 
     ledger_cache = get_ledger_cache(request)
     ledger = ledger_cache.get()
@@ -328,7 +331,9 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 external_id=(
                     mask_pran(r["external_id"]) if r["kind"] == "nps" else r["external_id"]
                 ),
-                owner_pan=r["owner_pan"],
+                owner_pan=(
+                    decrypt_pan_value(conn, r["owner_pan"]) if r["owner_pan"] else None
+                ),
                 status=r["status"],
                 settles_into_account_id=link_info.demat_id if broker and link_info else None,
                 settles_into_label=(
@@ -1752,12 +1757,9 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 reply = dict(detail_obj.get("save_reply") or {})
                 reply["event_id"] = int(first["id"])
                 return reply
-            if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
-                is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
-                conn.execute(
-                    "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
-                    (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
-                )
+            from chavanni.core.pans import ensure_pan
+
+            ensure_pan(conn, pan, now)
             if kind == "nps":
                 from chavanni.core.nps import (
                     find_or_create_nps_account,

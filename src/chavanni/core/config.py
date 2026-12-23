@@ -179,6 +179,11 @@ class Config:
     # True only for the derived Config that points at the disposable sample database.
     sample_mode: bool = False
 
+    def __post_init__(self) -> None:
+        from chavanni.core.storage_crypto import register_config
+
+        register_config(self)
+
     @classmethod
     def load_paths(
         cls,

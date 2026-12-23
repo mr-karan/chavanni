@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 _SIDECARS = ("-wal", "-shm", "-journal")
 # How often, and how far apart, a read is tried again before a `-journal` counts as left over. A
 # writer in rollback-journal mode has one beside the database for a moment during every commit.
@@ -24,6 +24,10 @@ class SchemaVersionError(RuntimeError):
 
 class DatabaseNeedsRecoveryError(RuntimeError):
     """Raised when a rollback journal needs a read-write connection to recover the database."""
+
+
+class _KeyedConnection(sqlite3.Connection):
+    """Connection that can carry the installation's storage key context."""
 
 
 def _configure_common(conn: sqlite3.Connection) -> None:
@@ -56,8 +60,12 @@ def connect_rw(db_path: Path, *, check_version: bool = True) -> sqlite3.Connecti
         isolation_level=None,
         timeout=5.0,
         check_same_thread=False,
+        factory=_KeyedConnection,
     )
     _configure_common(conn)
+    from chavanni.core.storage_crypto import attach_storage_key
+
+    attach_storage_key(conn, db_path, create=False)
     if check_version:
         verify_schema_version(conn)
     return conn
@@ -93,10 +101,17 @@ def connect_ro(db_path: Path, *, check_version: bool = True) -> sqlite3.Connecti
     are seen.
     """
     conn = sqlite3.connect(
-        _uri_for(db_path, immutable=False), uri=True, isolation_level=None, timeout=5.0
+        _uri_for(db_path, immutable=False),
+        uri=True,
+        isolation_level=None,
+        timeout=5.0,
+        factory=_KeyedConnection,
     )
     _configure_common(conn)
     conn.execute("PRAGMA query_only = ON")
+    from chavanni.core.storage_crypto import attach_storage_key
+
+    attach_storage_key(conn, db_path, create=False)
     if check_version:
         verify_schema_version(conn)
     return conn
@@ -114,9 +129,13 @@ def _execute_read[T](
         uri=True,
         isolation_level=None,
         timeout=5.0,
+        factory=_KeyedConnection,
     )
     try:
         _configure_common(conn)
+        from chavanni.core.storage_crypto import attach_storage_key
+
+        attach_storage_key(conn, db_path, create=False)
         conn.execute("PRAGMA query_only = ON")
         if check_version:
             verify_schema_version(conn)

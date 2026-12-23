@@ -355,7 +355,13 @@ def _conflict_was_skipped(
             WHERE sc.pan = ? AND sc.account_kind = ? AND sc.account_institution = ?
               AND sc.account_external_id = ? AND sc.incoming_fingerprint = ?
             """,
-            (pan, kind, institution, external_id, incoming_fp),
+            (
+                __import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, pan),
+                kind,
+                institution,
+                external_id,
+                incoming_fp,
+            ),
         )
     }
     if not stored:

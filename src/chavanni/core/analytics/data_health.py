@@ -635,7 +635,7 @@ def backup_state_stamp(conn: sqlite3.Connection, cfg: Config) -> bytes:
     return h.digest()
 
 
-def _backup_file_is_good(path: Path) -> bool:
+def _backup_file_is_good(path: Path, cfg: Config | None = None) -> bool:
     """Whether restore would accept this file; cached by path, size and modified time."""
     try:
         st = path.stat()
@@ -647,7 +647,7 @@ def _backup_file_is_good(path: Path) -> bool:
     if cached is not None:
         return cached
     try:
-        restore_mod.check_backup_file(path)
+        restore_mod.check_backup_file(path, cfg)
         ok = True
     except Exception as exc:
         if isinstance(exc, OSError) or isinstance(exc.__cause__, OSError):
@@ -684,12 +684,12 @@ def _second_backup_candidates(folder: Path, install_id: str) -> list[dict[str, A
 
 
 def _scan_second_backups(
-    folder: Path, install_id: str
+    folder: Path, install_id: str, cfg: Config | None = None
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     latest: dict[str, Any] | None = None
     damaged: list[dict[str, Any]] = []
     for candidate in _second_backup_candidates(folder, install_id):
-        if _backup_file_is_good(candidate["path"]):
+        if _backup_file_is_good(candidate["path"], cfg):
             latest = candidate
             break
         damaged.append(_public_backup(candidate))
@@ -770,7 +770,7 @@ def second_backup_status(
         out["same_device"] = folder.stat().st_dev == cfg.data_dir.stat().st_dev
     except OSError:
         out["same_device"] = None
-    latest, _damaged = _scan_second_backups(folder, installation_id(cfg))
+    latest, _damaged = _scan_second_backups(folder, installation_id(cfg), cfg)
     if latest is not None:
         last_date = date.fromisoformat(str(latest["date"]))
         age = (now_date - last_date).days
@@ -800,12 +800,14 @@ def second_backup_status(
         out["error"] = f"The second backup folder {folder} is read-only."
     return out
 
-def _scan_backups(backups_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+def _scan_backups(
+    backups_dir: Path, cfg: Config | None = None
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """The newest file restore accepts, and newer files that fail the restore check."""
     latest: dict[str, Any] | None = None
     damaged: list[dict[str, Any]] = []
     for candidate in _backup_candidates(backups_dir):
-        if _backup_file_is_good(candidate["path"]):
+        if _backup_file_is_good(candidate["path"], cfg):
             latest = candidate
             break
         damaged.append(_public_backup(candidate))
@@ -825,7 +827,7 @@ def _backup_facts(
     today: date,
     pan_id: str | None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    latest_candidate, damaged = _scan_backups(cfg.backups_dir)
+    latest_candidate, damaged = _scan_backups(cfg.backups_dir, cfg)
     latest = _public_backup(latest_candidate) if latest_candidate is not None else None
     limit_days = BACKUP_MAX_AGE_DAYS
     last_date: date | None = None

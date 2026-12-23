@@ -112,12 +112,17 @@ def _state(cfg: Config) -> dict[str, object]:
         else None
     )
     imports: dict[str, bytes] = {}
+    from chavanni.core.storage_crypto import StorageKey, read_raw_file
+
+    raw_key = None
+    if master_key_path(cfg).is_file():
+        raw_key = StorageKey(master_key_path(cfg).read_bytes())
     if cfg.imports_dir.is_dir():
         for dirpath, _dirs, files in os.walk(cfg.imports_dir):
             for fname in files:
                 p = Path(dirpath) / fname
                 if p.is_file() and not p.is_symlink():
-                    imports[str(p.relative_to(cfg.imports_dir))] = p.read_bytes()
+                    imports[str(p.relative_to(cfg.imports_dir))] = read_raw_file(p, raw_key)
     key = master_key_path(cfg)
     return {
         "db": db_label,

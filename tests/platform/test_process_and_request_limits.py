@@ -38,7 +38,7 @@ def _setup(tmp_path: Path, *, seed: bool = True):
     if seed:
         seed_demo_data(conn)
     sess = create_session(conn, scope="full")
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
     return cfg, conn, client, ids
@@ -189,7 +189,7 @@ def test_limited_mcp_token_accepts_corporate_action_instruments(tmp_path: Path) 
         ).fetchone()
         assert result_row is not None
         result_id = int(result_row["id"])
-        ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+        ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
         _, _, token = create_mcp_token(conn, "A only", allowed_pan_ids=[ids[PAN_A]])
         err, text, lots = _call(client, token, "get_lots", {"instrument_id": result_id})
         assert not err, text

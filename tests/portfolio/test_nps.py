@@ -431,7 +431,7 @@ def test_scheme_change_carries_cost_and_dates_with_no_taxable_sale_or_harvest(tm
         assert g_lots[0].acq_date == date(2025, 10, 10)
         t1_accounts = conn.execute(
             "SELECT institution FROM accounts WHERE kind='nps' AND owner_pan=? ORDER BY institution",
-            (PAN,),
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN),),
         ).fetchall()
         assert [r["institution"] for r in t1_accounts] == ["NPS Tier I", "NPS Tier II"]
     finally:

@@ -232,7 +232,9 @@ def load_privacy_snapshot(conn: sqlite3.Connection) -> PrivacySnapshot:
     """Capture a thread-safe snapshot of known PANs, PRANs, and opaque pan_ids."""
     known_pans: set[str] = set()
     allowed_pan_ids: set[str] = set()
-    for row in conn.execute("SELECT pan, pan_id FROM pans").fetchall():
+    from chavanni.core.pans import pan_rows
+
+    for row in pan_rows(conn):
         pan = str(row["pan"] or "").strip().upper()
         if pan:
             known_pans.add(pan)

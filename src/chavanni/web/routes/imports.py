@@ -204,7 +204,9 @@ def _public_key_for(internal: str | None) -> str | None:
 
 
 def _known_pans(conn) -> list[str]:
-    return [str(r["pan"]) for r in conn.execute("SELECT pan FROM pans ORDER BY rowid")]
+    from chavanni.core.pans import pan_rows
+
+    return [str(r["pan"]) for r in pan_rows(conn)]
 
 
 def _file_text(value: object, known_pans: list[str]) -> str:

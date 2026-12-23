@@ -126,7 +126,7 @@ def test_large_import_commit_cell_roundtrips_through_archive(tmp_path: Path) -> 
         res = commit_import(conn, fresh, preview, archive)
         assert res.inserted_events == 450
         assert conn.execute("SELECT count(*) FROM import_commits").fetchone()[0] == 1
-        assert max(len(r[0]) for r in conn.execute("SELECT content FROM import_commits")) == longest
+        assert max(len(r[0]) for r in conn.execute("SELECT content FROM import_commits")) > 131_072
         assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == 450
     finally:
         conn.close()

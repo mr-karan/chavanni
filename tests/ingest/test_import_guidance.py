@@ -489,7 +489,8 @@ def test_skipped_conflict_remembered_until_row_changes_or_undo_and_exported(tmp_
         rows = conn.execute("SELECT * FROM skipped_conflicts").fetchall()
         assert len(rows) == 1
         assert rows[0]["import_file_id"] == import_b
-        assert rows[0]["pan"] == PAN
+        assert rows[0]["pan"] != PAN
+        assert rows[0]["pan"].startswith("pt-")
         assert rows[0]["incoming_fingerprint"] and rows[0]["ledger_fingerprint"]
 
         # The same overlapping file (or another with the same row) shows "skipped before".

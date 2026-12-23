@@ -77,12 +77,9 @@ def _pan(value: str) -> str:
 
 
 def _ensure_pan(conn, pan: str, now: str) -> None:
-    if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
-        is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
-        conn.execute(
-            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
-            (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
-        )
+    from chavanni.core.pans import ensure_pan
+
+    ensure_pan(conn, pan, now)
 
 
 def _resolve_nps_account(
@@ -96,7 +93,9 @@ def _resolve_nps_account(
     row = conn.execute("SELECT * FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
     if row is None or str(row["kind"]) != "nps" or row["status"] != "active":
         raise HTTPException(status_code=404, detail="NPS account not found.")
-    if row["owner_pan"] and str(row["owner_pan"]).upper() != pan:
+    from chavanni.core.pans import decrypt_pan_value
+
+    if row["owner_pan"] and str(decrypt_pan_value(conn, row["owner_pan"]) or "").upper() != pan:
         raise HTTPException(status_code=400, detail="That NPS account belongs to another PAN.")
     tier = "I" if str(row["institution"]).strip().lower().endswith("tier i") else "II"
     return str(row["external_id"]), tier
@@ -108,7 +107,7 @@ def _account_dto(conn, row) -> NpsAccountDto:
 
     return NpsAccountDto(
         id=int(row["id"]),
-        owner_pan=str(row["owner_pan"] or ""),
+        owner_pan=str(__import__("chavanni.core.pans", fromlist=["decrypt_pan_value"]).decrypt_pan_value(conn, row["owner_pan"]) or ""),
         institution=str(row["institution"]),
         tier=tier,
         pran_masked=mask_pran(str(row["external_id"])),
@@ -168,10 +167,12 @@ def get_nps_summary(
         account_rows = conn.execute(
             "SELECT * FROM accounts WHERE kind = 'nps' AND status = 'active' ORDER BY institution, id"
         ).fetchall()
+        from chavanni.core.pans import decrypt_pan_value
+
         accounts = [
             _account_dto(conn, r)
             for r in account_rows
-            if pan is None or r["owner_pan"] == pan
+            if pan is None or str(decrypt_pan_value(conn, r["owner_pan"]) or "").upper() == pan
         ]
         events = []
         for ev in reversed(ledger.events):

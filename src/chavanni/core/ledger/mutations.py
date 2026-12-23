@@ -979,6 +979,7 @@ def _parse_strict_date(value: object, field: str) -> date:
 def _event_result(
     row: sqlite3.Row,
     *,
+    conn: sqlite3.Connection | None = None,
     event_id: int,
     ev_type: str,
     trade_d: date,
@@ -1009,7 +1010,15 @@ def _event_result(
         "instrument_name": str(row["instrument_name"]),
         "instrument_kind": str(row["instrument_kind"]) if "instrument_kind" in row.keys() else None,
         "account_label": format_account_label(row["institution"], row["external_id"], row["kind"]),
-        "owner_pan": str(row["owner_pan"]) if row["owner_pan"] else None,
+        "owner_pan": (
+            str(
+                __import__("chavanni.core.pans", fromlist=["decrypt_pan_value"]).decrypt_pan_value(
+                    conn, row["owner_pan"]
+                )
+            )
+            if row["owner_pan"] and conn is not None
+            else (str(row["owner_pan"]) if row["owner_pan"] else None)
+        ),
         "quantity": format_event_decimal(qty_d, 4),
         "price": format_event_decimal(px_d, 2),
         "amount": format_event_decimal(amt_d, 2),
@@ -1163,6 +1172,7 @@ def edit_event(
             )
         return _event_result(
             row,
+            conn=conn,
             event_id=int(row["id"]),
             ev_type=str(row["event_type"]),
             trade_d=date.fromisoformat(str(row["trade_date"])),
@@ -1624,6 +1634,7 @@ def edit_event(
         )
         return _event_result(
             row,
+            conn=conn,
             event_id=int(row["id"]),
             ev_type=stored_event_type,
             trade_d=trade_d,
@@ -1829,6 +1840,7 @@ def edit_event(
     )
     return _event_result(
         row,
+        conn=conn,
         event_id=new_id,
         ev_type=ev_type,
         trade_d=trade_d,
@@ -2034,7 +2046,7 @@ def remove_instrument_events(
                   )
                 ORDER BY le.id ASC
                 """,
-                (*group, clean_pan),
+                (*group, __import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, clean_pan)),
             ).fetchall()
         else:
             base_rows = conn.execute(
@@ -2083,7 +2095,7 @@ def remove_instrument_events(
                     WHERE instrument_id IN ({group_marks})
                       AND account_id IN (SELECT id FROM accounts WHERE owner_pan = ?)
                     """,
-                    (*group, clean_pan),
+                    (*group, __import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, clean_pan)),
                 )
             else:
                 cur_snap = conn.execute(

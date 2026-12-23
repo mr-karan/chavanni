@@ -543,13 +543,18 @@ def load_ledger(
 
     inst_where, inst_params = _in("instrument_id", loaded_ids)
 
+    from chavanni.core.pans import pan_by_db_value, pan_rows
+
+    pan_map = pan_by_db_value(conn)
     pans: dict[str, PanInfo] = {}
-    for r in conn.execute("SELECT pan, pan_id, label, is_primary FROM pans"):
-        pans[r["pan"]] = PanInfo(
-            pan=r["pan"],
-            label=r["label"],
-            is_primary=bool(r["is_primary"]),
-            pan_id=str(r["pan_id"] or ""),
+    for info in pan_rows(conn):
+        full = str(info["pan"])
+        pans[full] = PanInfo(
+            pan=full,
+            label=str(info["label"]),
+            is_primary=bool(info["is_primary"]),
+            pan_id=str(info["pan_id"] or ""),
+            masked=str(info["masked"]),
         )
 
     accounts: dict[int, Account] = {}
@@ -563,7 +568,7 @@ def load_ledger(
             kind=r["kind"],
             institution=r["institution"],
             external_id=r["external_id"],
-            owner_pan=r["owner_pan"],
+            owner_pan=pan_map.get(str(r["owner_pan"]), r["owner_pan"]) if r["owner_pan"] else None,
             holding_pattern=r["holding_pattern"],
             owner_confirmed_at=r["owner_confirmed_at"],
             status=r["status"],
@@ -758,11 +763,12 @@ def load_ledger(
         ledger_acc = accounts.get(int(live_row["account_id"]))
         if ledger_acc is None:
             continue
+        conflict_pan = pan_map.get(str(row["pan"] or ""), str(row["pan"] or ""))
         incoming = next(
             (
                 acc
                 for acc in accounts.values()
-                if acc.owner_pan == str(row["pan"] or "")
+                if acc.owner_pan == conflict_pan
                 and acc.kind == str(row["account_kind"] or "")
                 and (acc.institution or "") == str(row["account_institution"] or "")
                 and (acc.external_id or "") == str(row["account_external_id"] or "")

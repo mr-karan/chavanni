@@ -4,6 +4,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ## [Unreleased]
 
+### Security
+- Full PANs are no longer stored in plaintext in the database or import-history records: v9 stores keyed tokens, masked PANs and AES-GCM encrypted PANs, encrypts raw statements and review uploads at rest, encrypts scheduled/second-folder backups with the installation master key, and encrypts legacy plaintext data during upgrade.
+
 ### Added
 - **In-app backup restore and diagnostics** under **Settings → Sync & Backups**, with pre-restore safety snapshots and automatic pausing of webhooks, submit/propose tokens, and user plugins on restore.
 - **Broker recipes** (bundled and custom TOML mappings) with synthetic format contribution for community broker CSV/XLSX statements.

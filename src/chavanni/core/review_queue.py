@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -56,7 +54,12 @@ from chavanni.core.ingest.pipeline.undo import reverse_import_in_transaction
 from chavanni.core.ledger.cache import instruments_fingerprint, ledger_fingerprint
 from chavanni.core.ledger.mutations import ShortfallRequiredError, _expanded_change_deletion
 from chavanni.core.log_redaction import redact_text_keep_example
-from chavanni.core.permissions import PRIVATE_FILE_MODE
+from chavanni.core.pans import pan_by_db_value, pan_rows
+from chavanni.core.storage_crypto import (
+    require_storage_key_for_conn,
+    storage_key_for_conn,
+    write_encrypted_raw_file,
+)
 
 MAX_REVIEW_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB
 MAX_REVIEW_FILE_BYTES = 20 * 1024 * 1024  # 20 MiB per uploaded file
@@ -112,6 +115,23 @@ class SubmissionReceipt:
 
 def _canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _store_json(conn: sqlite3.Connection, obj: Any) -> str:
+    key = require_storage_key_for_conn(conn, create=True)
+    return _canonical_json(key.protect_obj(obj))
+
+
+def _load_json(conn: sqlite3.Connection, text: Any, default: Any = None) -> Any:
+    if text is None or text == "":
+        return default
+    value = json.loads(str(text))
+    key = storage_key_for_conn(conn, create=False)
+    if key is not None:
+        return key.unprotect_obj(value)
+    if "enc:v1:" in str(text):
+        raise ReviewQueueError("Encrypted review data needs the installation master key.")
+    return value
 
 
 def _sha256_text(text: str) -> str:
@@ -262,14 +282,12 @@ def enqueue_statement(
         # Silently record out-of-scope PAN for the owner without rejecting or disclosing to token!
         out_of_scope_pan = False
         if allowed_pan_ids is not None:
-            marks = ",".join("?" for _ in allowed_pan_ids)
+            allowed_set = set(str(x) for x in allowed_pan_ids)
             allowed_pans = (
                 {
                     str(r["pan"]).upper()
-                    for r in conn.execute(
-                        f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                        tuple(allowed_pan_ids),
-                    ).fetchall()
+                    for r in pan_rows(conn)
+                    if str(r["pan_id"]) in allowed_set
                 }
                 if allowed_pan_ids
                 else set()
@@ -308,8 +326,8 @@ def enqueue_statement(
                 clean_title,
                 summary,
                 content_sha256,
-                _canonical_json(payload),
-                _canonical_json(sources),
+                _store_json(conn, payload),
+                _store_json(conn, sources),
                 now,
                 now,
             ),
@@ -331,32 +349,24 @@ def enqueue_statement(
 
 
 def _write_import_file_atomically(config: Config, file_sha: str, raw_bytes: bytes) -> None:
-    """Persist raw statement bytes to `config.imports_dir / file_sha` atomically with 0600 mode."""
+    """Persist encrypted raw statement bytes to `config.imports_dir / file_sha` (0600)."""
     from chavanni.core.data_mode import guard_sample_write
+    from chavanni.core.secrets import ensure_master_key
+    from chavanni.core.storage_crypto import StorageKey, read_raw_file
 
     actual_sha = hashlib.sha256(raw_bytes).hexdigest()
     if actual_sha != file_sha:
         raise IngestionError("File integrity check failed before persisting raw statement.")
     config.ensure_dirs()
     dest = guard_sample_write(config, config.imports_dir / file_sha)
-    if dest.exists():
-        if hashlib.sha256(dest.read_bytes()).hexdigest() == file_sha:
-            return
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{file_sha[:12]}-", dir=str(dest.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        os.chmod(fd, PRIVATE_FILE_MODE)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw_bytes)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if hashlib.sha256(tmp_path.read_bytes()).hexdigest() != file_sha:
-            raise IngestionError("Persisted statement hash mismatch.")
-        os.replace(tmp_path, dest)
-        os.chmod(dest, PRIVATE_FILE_MODE)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    key = StorageKey(ensure_master_key(config))
+    if dest.exists() and not dest.is_symlink():
+        try:
+            if hashlib.sha256(read_raw_file(dest, key)).hexdigest() == file_sha:
+                return
+        except Exception:
+            pass
+    write_encrypted_raw_file(dest, raw_bytes, key)
 
 
 def _clean_upload_filename(filename: str) -> tuple[str, str]:
@@ -425,13 +435,9 @@ def _check_accounts_pan_scope(
         return False
     if not allowed_pan_ids:
         return bool(accounts)
-    marks = ",".join("?" for _ in allowed_pan_ids)
+    allowed_set = set(str(x) for x in allowed_pan_ids)
     allowed_pans = {
-        str(r["pan"]).upper()
-        for r in conn.execute(
-            f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-            tuple(allowed_pan_ids),
-        ).fetchall()
+        str(r["pan"]).upper() for r in pan_rows(conn) if str(r["pan_id"]) in allowed_set
     }
     for acc in accounts:
         if acc.detected_pan and acc.detected_pan.upper() not in allowed_pans:
@@ -530,17 +536,15 @@ def evaluate_cas_auto_apply(
     if not preview.accounts:
         reasons.append("no_accounts")
 
-    known_pans = {str(r["pan"]).upper() for r in conn.execute("SELECT pan FROM pans").fetchall()}
+    all_pan_rows = pan_rows(conn)
+    known_pans = {str(r["pan"]).upper() for r in all_pan_rows}
+    pan_map = pan_by_db_value(conn)
     allowed_pans: set[str] | None = None
     if allowed_pan_ids is not None:
         if allowed_pan_ids:
-            marks = ",".join("?" for _ in allowed_pan_ids)
+            allowed_set = set(str(x) for x in allowed_pan_ids)
             allowed_pans = {
-                str(r["pan"]).upper()
-                for r in conn.execute(
-                    f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                    tuple(allowed_pan_ids),
-                ).fetchall()
+                str(r["pan"]).upper() for r in all_pan_rows if str(r["pan_id"]) in allowed_set
             }
         else:
             allowed_pans = set()
@@ -554,7 +558,8 @@ def evaluate_cas_auto_apply(
             "SELECT owner_pan FROM accounts WHERE id = ? AND status = 'active'",
             (int(acc_id),),
         ).fetchone()
-        db_owner = str(db_row["owner_pan"]).upper() if db_row and db_row["owner_pan"] else None
+        raw_owner = db_row["owner_pan"] if db_row and db_row["owner_pan"] else None
+        db_owner = pan_map.get(str(raw_owner), str(raw_owner)).upper() if raw_owner else None
         if not db_owner or db_owner not in known_pans:
             reasons.append("pan_unknown_or_out_of_scope")
         if allowed_pans is not None and (not db_owner or db_owner not in allowed_pans):
@@ -889,8 +894,8 @@ def submit_external_file(
                 clean_title,
                 summary,
                 file_sha256,
-                _canonical_json(payload),
-                _canonical_json(sources),
+                _store_json(conn, payload),
+                _store_json(conn, sources),
                 now,
                 now,
             ),
@@ -908,7 +913,7 @@ def submit_external_file(
                 safe_filename,
                 safe_media_type,
                 len(raw_bytes),
-                raw_bytes,
+                require_storage_key_for_conn(conn, create=True).encrypt_blob(raw_bytes),
                 file_sha256,
                 now,
             ),
@@ -1076,7 +1081,7 @@ def resolve_pending_notices_for_action(
     ).fetchall()
     candidates: list[tuple[int, str]] = []
     for row in rows:
-        payload = json.loads(row["payload_json"])
+        payload = _load_json(conn, row["payload_json"])
         ops = payload.get("operations") or []
         if not is_notice_change_set(ops):
             continue
@@ -1268,7 +1273,7 @@ def enqueue_change_set(
                 """
             ).fetchall()
             for cand in candidate_rows:
-                cand_payload = json.loads(cand["payload_json"])
+                cand_payload = _load_json(conn, cand["payload_json"])
                 cand_opts = cand_payload.get("options") or []
                 if len(cand_opts) <= 1:
                     continue
@@ -1283,8 +1288,8 @@ def enqueue_change_set(
 
         if pending_row is not None:
             item_id = int(pending_row["id"])
-            payload = json.loads(pending_row["payload_json"])
-            sources = json.loads(pending_row["sources_json"] or "[]")
+            payload = _load_json(conn, pending_row["payload_json"])
+            sources = _load_json(conn, pending_row["sources_json"], [])
             existing_options: list[dict[str, Any]] = list(payload.get("options") or [])
             existing_by_fp: dict[str, dict[str, Any]] = {}
             for opt in existing_options:
@@ -1385,7 +1390,7 @@ def enqueue_change_set(
                     preview_revision = NULL, updated_at = ?
                 WHERE id = ?
                 """,
-                (_canonical_json(payload), _canonical_json(sources), new_summary, now, item_id),
+                (_store_json(conn, payload), _store_json(conn, sources), new_summary, now, item_id),
             )
             sub_cur = conn.execute(
                 """
@@ -1427,18 +1432,18 @@ def enqueue_change_set(
             for cand in extra_rej:
                 if int(cand["id"]) in seen_rej_ids:
                     continue
-                cand_payload = json.loads(cand["payload_json"])
+                cand_payload = _load_json(conn, cand["payload_json"])
                 if len(cand_payload.get("options") or []) > 1:
                     rejected_rows.append(cand)
         for rejected_row in rejected_rows:
-            rej_payload = json.loads(rejected_row["payload_json"])
+            rej_payload = _load_json(conn, rejected_row["payload_json"])
             rej_fps = {
                 canonical_ops_fingerprint(opt["operations"], conn=conn)
                 for opt in (rej_payload.get("options") or [])
                 if opt.get("operations")
             }
             if sub_fps and sub_fps.issubset(rej_fps):
-                sources = json.loads(rejected_row["sources_json"] or "[]")
+                sources = _load_json(conn, rejected_row["sources_json"], [])
                 already_in_rej = any(
                     s.get("producer") == producer and s.get("content_sha256") == content_sha256
                     for s in sources
@@ -1447,7 +1452,7 @@ def enqueue_change_set(
                     sources.append(source_entry)
                     conn.execute(
                         "UPDATE review_items SET sources_json = ?, updated_at = ? WHERE id = ?",
-                        (_canonical_json(sources), now, int(rejected_row["id"])),
+                        (_store_json(conn, sources), now, int(rejected_row["id"])),
                     )
                 sub_cur = conn.execute(
                     """
@@ -1495,9 +1500,9 @@ def enqueue_change_set(
                 clean_title,
                 summary,
                 content_sha256,
-                _canonical_json(payload),
+                _store_json(conn, payload),
                 dedup_key,
-                _canonical_json([source_entry]),
+                _store_json(conn, [source_entry]),
                 now,
                 now,
             ),
@@ -1582,15 +1587,14 @@ def enqueue_transaction_change_set(
             return existing
 
         allowed_pans: set[str] | None = None
+        pan_map = pan_by_db_value(conn)
         if allowed_pan_ids is not None:
             if allowed_pan_ids:
-                marks = ",".join("?" for _ in allowed_pan_ids)
+                allowed_set = set(str(x) for x in allowed_pan_ids)
                 allowed_pans = {
                     str(r["pan"]).upper()
-                    for r in conn.execute(
-                        f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                        tuple(allowed_pan_ids),
-                    ).fetchall()
+                    for r in pan_rows(conn)
+                    if str(r["pan_id"]) in allowed_set
                 }
             else:
                 allowed_pans = set()
@@ -1616,7 +1620,10 @@ def enqueue_transaction_change_set(
             if row is None:
                 raise ReviewQueueError(f"Transaction #{eid} not found.")
             if allowed_pans is not None:
-                owner = str(row["owner_pan"]).upper() if row["owner_pan"] else None
+                raw_owner = row["owner_pan"]
+                owner = (
+                    pan_map.get(str(raw_owner), str(raw_owner)).upper() if raw_owner else None
+                )
                 if owner is None or owner not in allowed_pans:
                     raise ReviewQueueError(f"Transaction #{eid} not found.")
             active_rows_by_id[eid] = row
@@ -1636,7 +1643,12 @@ def enqueue_transaction_change_set(
                     raise ReviewQueueError(f"Transaction #{eid} not found.")
                 for sib in exp_rows:
                     if allowed_pans is not None:
-                        sib_owner = str(sib["owner_pan"]).upper() if sib["owner_pan"] else None
+                        raw_sib = sib["owner_pan"]
+                        sib_owner = (
+                            pan_map.get(str(raw_sib), str(raw_sib)).upper()
+                            if raw_sib
+                            else None
+                        )
                         if sib_owner is None or sib_owner not in allowed_pans:
                             # Zero-oracle: reject using ONLY caller-supplied event_id!
                             raise ReviewQueueError(f"Transaction #{eid} not found.")
@@ -1680,8 +1692,8 @@ def enqueue_transaction_change_set(
                 clean_title,
                 summary,
                 content_sha256,
-                _canonical_json(payload),
-                _canonical_json([source_entry]),
+                _store_json(conn, payload),
+                _store_json(conn, [source_entry]),
                 now,
                 now,
             ),
@@ -1733,10 +1745,10 @@ def _get_item_row(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
     return row
 
 
-def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
-    payload = json.loads(row["payload_json"])
-    sources = json.loads(row["sources_json"] or "[]")
-    applied = json.loads(row["applied_result_json"]) if row["applied_result_json"] else None
+def _row_to_summary(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    payload = _load_json(conn, row["payload_json"])
+    sources = _load_json(conn, row["sources_json"], [])
+    applied = _load_json(conn, row["applied_result_json"]) if row["applied_result_json"] else None
     change_set_kind: str | None = None
     if row["kind"] == "change_set":
         change_set_kind = str(
@@ -1824,7 +1836,7 @@ def list_review_items(
         raise ReviewQueueError(f"Invalid state filter '{state}'. Use 'pending', 'resolved', or 'all'.")
     pending_count, version = queue_status(conn)
     return {
-        "items": [_row_to_summary(r) for r in rows],
+        "items": [_row_to_summary(conn, r) for r in rows],
         "pending_count": pending_count,
         "review_queue_version": version,
     }
@@ -1833,10 +1845,10 @@ def list_review_items(
 def get_review_item(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
     """Return full details of one review item (without leaking raw PANs in summaries)."""
     row = _get_item_row(conn, item_id)
-    payload = json.loads(row["payload_json"])
-    sources = json.loads(row["sources_json"] or "[]")
-    owner_choices = json.loads(row["owner_choices_json"] or "{}")
-    detail = _row_to_summary(row)
+    payload = _load_json(conn, row["payload_json"])
+    sources = _load_json(conn, row["sources_json"], [])
+    owner_choices = _load_json(conn, row["owner_choices_json"], {})
+    detail = _row_to_summary(conn, row)
     detail["sources"] = [
         {
             "producer": s.get("producer"),
@@ -1962,7 +1974,14 @@ def _load_review_file_bytes(conn: sqlite3.Connection, item_id: int) -> tuple[byt
     ).fetchone()
     if frow is None:
         raise ReviewQueueError(f"Stored file for review item #{item_id} is missing.")
-    raw = bytes(frow["content_blob"])
+    key = storage_key_for_conn(conn, create=False)
+    blob = bytes(frow["content_blob"])
+    if blob.startswith(b"CHAVANNI-BLOB-V1\n"):
+        if key is None:
+            raise ReviewQueueError("Stored encrypted review file needs the installation master key.")
+        raw = key.decrypt_blob(blob)
+    else:
+        raw = blob
     expected_sha = str(frow["content_sha256"])
     if hashlib.sha256(raw).hexdigest() != expected_sha:
         raise ReviewQueueError(f"Stored file integrity check failed for review item #{item_id}.")
@@ -2033,13 +2052,13 @@ def _preparse_file_item_outside_tx(
         )
     if str(row["kind"]) != "statement":
         return None
-    payload = json.loads(row["payload_json"])
+    payload = _load_json(conn, row["payload_json"])
     if payload.get("storage") != "file":
         return None
     raw_bytes, filename, expected_sha = _load_review_file_bytes(conn, item_id)
     if str(row["content_sha256"]) != expected_sha:
         raise ReviewQueueError("Stored file hash does not match review item.")
-    existing_choices = json.loads(str(row["owner_choices_json"] or "{}"))
+    existing_choices = _load_json(conn, row["owner_choices_json"], {})
     merged = dict(existing_choices)
     if owner_choices is not None:
         merged.update(owner_choices)
@@ -2083,12 +2102,12 @@ def preview_review_item(
                 code="invalid_state",
             )
         kind = str(row["kind"])
-        payload = json.loads(row["payload_json"])
+        payload = _load_json(conn, row["payload_json"])
         if preparsed is not None:
             if hashlib.sha256(preparsed[1]).hexdigest() != str(row["content_sha256"]):
                 raise ReviewConflictError("Review item file changed during preview.", code="preview_stale")
         existing_choices_json = str(row["owner_choices_json"] or "{}")
-        existing_choices = json.loads(existing_choices_json)
+        existing_choices = _load_json(conn, existing_choices_json, {})
         stable_choices = _normalize_owner_choices(kind, existing_choices, owner_choices, payload)
 
         result: dict[str, Any] = {
@@ -2129,7 +2148,7 @@ def preview_review_item(
                 if payload_dirty:
                     conn.execute(
                         "UPDATE review_items SET payload_json = ? WHERE id = ?",
-                        (_canonical_json(payload), item_id),
+                        (_store_json(conn, payload), item_id),
                     )
             result["statement_preview"] = imp_preview
             result["out_of_scope_pan"] = out_of_scope_pan
@@ -2181,8 +2200,7 @@ def preview_review_item(
             as_of=effective_as_of,
             data_mode_generation=data_mode_generation,
         )
-        new_choices_json = _canonical_json(stable_choices)
-        choices_changed = new_choices_json != _canonical_json(existing_choices)
+        choices_changed = _canonical_json(stable_choices) != _canonical_json(existing_choices)
         if choices_changed or row["preview_revision"] != rev:
             if choices_changed:
                 conn.execute(
@@ -2191,7 +2209,7 @@ def preview_review_item(
                     SET owner_choices_json = ?, preview_revision = ?, updated_at = ?
                     WHERE id = ? AND state = 'pending'
                     """,
-                    (new_choices_json, rev, datetime.now(UTC).isoformat(), item_id),
+                    (_store_json(conn, stable_choices), rev, datetime.now(UTC).isoformat(), item_id),
                 )
             else:
                 # Passive preview: never bump updated_at so review_queue_version does not churn.
@@ -2239,14 +2257,14 @@ def approve_review_item(
                 code="invalid_state",
             )
         kind = str(row["kind"])
-        payload = json.loads(row["payload_json"])
+        payload = _load_json(conn, row["payload_json"])
         if preparsed is not None:
             if hashlib.sha256(preparsed[1]).hexdigest() != str(row["content_sha256"]):
                 raise ReviewConflictError(
                     "Review item file changed before approval; refresh preview.",
                     code="preview_stale",
                 )
-        existing_choices = json.loads(row["owner_choices_json"] or "{}")
+        existing_choices = _load_json(conn, row["owner_choices_json"], {})
         stable_choices = _normalize_owner_choices(kind, existing_choices, owner_choices, payload)
 
         expected_rev = compute_preview_revision(
@@ -2391,8 +2409,8 @@ def approve_review_item(
             WHERE id = ?
             """,
             (
-                _canonical_json(stable_choices),
-                _canonical_json(applied_result),
+                _store_json(conn, stable_choices),
+                _store_json(conn, applied_result),
                 now,
                 now,
                 item_id,
@@ -2461,7 +2479,7 @@ def undo_review_item(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
                 f"Review item #{item_id} is '{row['state']}' and cannot be undone.",
                 code="invalid_state",
             )
-        applied = json.loads(row["applied_result_json"] or "{}")
+        applied = _load_json(conn, row["applied_result_json"], {})
         kind = str(row["kind"])
 
         if kind == "statement":
@@ -2527,6 +2545,6 @@ def undo_review_item(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
             SET state = 'undone', applied_result_json = ?, updated_at = ?, resolved_at = ?
             WHERE id = ?
             """,
-            (_canonical_json(updated_applied), now, now, item_id),
+            (_store_json(conn, updated_applied), now, now, item_id),
         )
     return get_review_item(conn, item_id)

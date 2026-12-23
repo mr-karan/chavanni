@@ -383,7 +383,7 @@ def test_mcp_inside_web_shares_cache_and_keeps_pan_limit(tmp_path: Path) -> None
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     _, _, full = create_mcp_token(conn, "full")
     _, _, only_a = create_mcp_token(conn, "a", allowed_pan_ids=[ids["ABCDE1234F"]])
     sess = create_session(conn, scope="full")
@@ -475,7 +475,7 @@ def test_every_table_that_can_change_a_result_invalidates_the_cache(tmp_path: Pa
     cache = LedgerCache(cfg.db_path)
     try:
         changes: list[tuple[str, str, tuple[object, ...]]] = [
-            ("pans", "UPDATE pans SET label = label || 'x' WHERE pan = 'ABCDE1234F'", ()),
+            ("pans", "UPDATE pans SET label = label || 'x' WHERE pan = (SELECT pan FROM pans LIMIT 1)", ()),
             ("accounts", "UPDATE accounts SET institution = institution || 'x' WHERE id = (SELECT MIN(id) FROM accounts)", ()),
             ("instruments", "UPDATE instruments SET name = name || 'x' WHERE id = (SELECT MIN(id) FROM instruments WHERE kind = 'mutual_fund')", ()),
             (

@@ -71,7 +71,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
 
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
-COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION})
+COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
 _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
@@ -216,6 +216,9 @@ def _event_rows(conn: sqlite3.Connection, *, include_save_keys: bool = True) -> 
         ORDER BY le.id ASC
         """
     ).fetchall()
+    from chavanni.core.pans import pan_by_db_value
+
+    pan_map = pan_by_db_value(conn)
     out: list[dict[str, Any]] = []
     for r in rows:
         detail_text = str(r["detail"] or "{}")
@@ -224,7 +227,7 @@ def _event_rows(conn: sqlite3.Connection, *, include_save_keys: bool = True) -> 
             "format_version": EXPORT_FORMAT_VERSION_TEXT,
             "id": r["id"],
             "account_id": r["account_id"],
-            "pan": r["pan"] or "",
+            "pan": pan_map.get(str(r["pan"]), str(r["pan"])) if r["pan"] else "",
             "account": r["account"] or "",
             "account_kind": r["account_kind"] or "",
             "institution": r["institution"] or "",
@@ -335,7 +338,68 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
             rows = conn.execute(
                 f"SELECT {', '.join(columns)} FROM {table} ORDER BY {_TABLE_ORDER[table]}"
             ).fetchall()
-        files[filename] = _csv_text(columns, [dict(r) for r in rows])
+        from chavanni.core.pans import pan_by_db_value
+        from chavanni.core.storage_crypto import storage_key_for_conn
+
+        pan_map = pan_by_db_value(conn)
+        key = storage_key_for_conn(conn, create=False)
+
+        def _restore_tokens(value: Any, _pan_map: dict[str, str] = pan_map) -> Any:
+            if isinstance(value, str):
+                out = value
+                for token, full in sorted(_pan_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+                    if token and token != full and token in out:
+                        out = out.replace(token, full)
+                return out
+            if isinstance(value, list):
+                return [_restore_tokens(v) for v in value]
+            if isinstance(value, dict):
+                return {_restore_tokens(k): _restore_tokens(v) for k, v in value.items()}
+            return value
+
+        row_dicts = [dict(r) for r in rows]
+        if table == "pans":
+            for row in row_dicts:
+                row["pan"] = pan_map.get(str(row["pan"]), row["pan"])
+        elif table == "accounts":
+            for row in row_dicts:
+                if row.get("owner_pan"):
+                    row["owner_pan"] = pan_map.get(str(row["owner_pan"]), row["owner_pan"])
+        elif table == "skipped_conflicts":
+            for row in row_dicts:
+                if row.get("pan"):
+                    row["pan"] = pan_map.get(str(row["pan"]), row["pan"])
+        elif table == "import_commits":
+            for row in row_dicts:
+                text = str(row.get("content") or "")
+                if key is not None:
+                    try:
+                        obj = key.unprotect_obj(json.loads(text))
+                        obj = _restore_tokens(obj)
+                        text = json.dumps(obj)
+                    except (TypeError, ValueError, RuntimeError):
+                        pass
+                row["content"] = text
+                row["content_sha"] = content_checksum(text)
+                row["checksum"] = commit_checksum(
+                    int(row["seq"]), int(row["import_file_id"]), str(row["instruments"]), row["content_sha"]
+                )
+        elif table == "user_actions":
+            for row in row_dicts:
+                text = str(row.get("content") or "")
+                if key is not None:
+                    try:
+                        obj = key.unprotect_obj(json.loads(text))
+                        obj = _restore_tokens(obj)
+                        text = json.dumps(obj)
+                    except (TypeError, ValueError, RuntimeError):
+                        pass
+                row["content"] = text
+                row["content_sha"] = content_checksum(text)
+                row["checksum"] = action_checksum(
+                    int(row["seq"]), int(row["after_commit"]), str(row["kind"]), row["instrument_id"], row["content_sha"]
+                )
+        files[filename] = _csv_text(columns, row_dicts)
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -2145,10 +2209,37 @@ def commit_ledger_export(
             conn.execute("DELETE FROM plugin_cards")
             conn.execute("DELETE FROM plugin_state")
             conn.execute("DELETE FROM user_plugins")
-            _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
+            from chavanni.core.pans import pan_db_value
+            from chavanni.core.secrets import mask_pan
+            from chavanni.core.storage_crypto import require_storage_key_for_conn
+
+            key = require_storage_key_for_conn(conn, create=True)
+            pan_rows_import = []
+            pan_identity: dict[str, str] = {}
+            full_by_token: dict[str, str] = {}
+            for row in tables["pans"]:
+                rec = dict(row)
+                full = str(rec["pan"]).strip().upper()
+                token = key.pan_token(full)
+                pan_identity[full] = token
+                pan_identity[str(rec["pan"])] = token
+                full_by_token[token] = full
+                rec["pan"] = token
+                pan_rows_import.append(rec)
+            _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], pan_rows_import)
+            for token, full in full_by_token.items():
+                conn.execute(
+                    "UPDATE pans SET pan_masked = ?, pan_enc = ? WHERE pan = ?",
+                    (mask_pan(full), key.encrypt_pan(token, full), token),
+                )
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:
                 row["superseded_by"] = None
+                if row.get("owner_pan"):
+                    row["owner_pan"] = pan_identity.get(
+                        str(row["owner_pan"]).strip().upper(),
+                        pan_db_value(conn, str(row["owner_pan"])),
+                    )
             _insert_rows(conn, "accounts", TABLE_COLUMNS["accounts.csv"], accounts)
             for row in tables["accounts"]:
                 if row["superseded_by"] is not None:
@@ -2171,11 +2262,20 @@ def commit_ledger_export(
                 TABLE_COLUMNS["import_file_coverage.csv"],
                 tables["import_file_coverage"],
             )
+            skipped_rows = []
+            for row in tables["skipped_conflicts"]:
+                rec = dict(row)
+                if rec.get("pan"):
+                    rec["pan"] = pan_identity.get(
+                        str(rec["pan"]).strip().upper(),
+                        pan_db_value(conn, str(rec["pan"])),
+                    )
+                skipped_rows.append(rec)
             _insert_rows(
                 conn,
                 "skipped_conflicts",
                 TABLE_COLUMNS["skipped_conflicts.csv"],
-                tables["skipped_conflicts"],
+                skipped_rows,
             )
             _insert_rows(
                 conn,
@@ -2261,11 +2361,31 @@ def commit_ledger_export(
                     """,
                     (local_plugins_enabled_row["value"], local_plugins_enabled_row["updated_at"]),
                 )
+            commits_rows = []
+            for row in tables["import_commits"]:
+                rec = dict(row)
+                text = json.dumps(key.protect_obj(json.loads(str(rec["content"]))))
+                rec["content"] = text
+                rec["content_sha"] = content_checksum(text)
+                rec["checksum"] = commit_checksum(
+                    int(rec["seq"]), int(rec["import_file_id"]), str(rec["instruments"]), rec["content_sha"]
+                )
+                commits_rows.append(rec)
             _insert_rows(
-                conn, "import_commits", TABLE_COLUMNS["import_commits.csv"], tables["import_commits"]
+                conn, "import_commits", TABLE_COLUMNS["import_commits.csv"], commits_rows
             )
+            actions_rows = []
+            for row in tables["user_actions"]:
+                rec = dict(row)
+                text = json.dumps(key.protect_obj(json.loads(str(rec["content"]))))
+                rec["content"] = text
+                rec["content_sha"] = content_checksum(text)
+                rec["checksum"] = action_checksum(
+                    int(rec["seq"]), int(rec["after_commit"]), str(rec["kind"]), rec["instrument_id"], rec["content_sha"]
+                )
+                actions_rows.append(rec)
             _insert_rows(
-                conn, "user_actions", TABLE_COLUMNS["user_actions.csv"], tables["user_actions"]
+                conn, "user_actions", TABLE_COLUMNS["user_actions.csv"], actions_rows
             )
             _insert_rows(
                 conn, "saved_records", TABLE_COLUMNS["saved_records.csv"], tables["saved_records"]

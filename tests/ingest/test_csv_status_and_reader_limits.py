@@ -251,7 +251,11 @@ def test_mcp_get_lots_own_instrument_before_first_purchase_is_empty(tmp_path) ->
             )
             assert resp.status_code == 200, resp.text
             instrument_id = resp.json()["instrument_id"]
-            pan_id = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()[0]
+            from chavanni.core.pans import pan_db_value
+
+            pan_id = conn.execute(
+                "SELECT pan_id FROM pans WHERE pan = ?", (pan_db_value(conn, pan),)
+            ).fetchone()[0]
             _, _, token = create_mcp_token(conn, "A only", allowed_pan_ids=[pan_id])
             r = client.post(
                 "/mcp",

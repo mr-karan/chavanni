@@ -466,8 +466,10 @@ def _cross_source_conflicts(
         high_date = (ev.trade_date + timedelta(days=2)).isoformat()
     except OverflowError:
         high_date = date.max.isoformat()
+    from chavanni.core.pans import pan_db_value
+
     params: list[object] = [
-        pan,
+        pan_db_value(conn, pan),
         *group,
         low_date,
         high_date,
@@ -1034,7 +1036,7 @@ def _covering_folio_duplicates(
           )
         ORDER BY le.id
         """,
-        (pan, *group, ev.trade_date.isoformat(), ev.event_type),
+        (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, pan), *group, ev.trade_date.isoformat(), ev.event_type),
     ):
         if existing_account_id is not None and int(crow["account_id"]) == existing_account_id:
             continue

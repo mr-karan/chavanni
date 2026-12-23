@@ -235,8 +235,29 @@ def _unique(path: Path) -> Path:
     return candidate
 
 
-def _stage(source: Path, staging_dir: Path) -> Path:
+def _stage(source: Path, staging_dir: Path, *, key=None) -> Path:
     staged = staging_dir / "staged.db"
+    try:
+        head = source.open("rb").read(64)
+    except OSError as exc:
+        raise RestoreError(f"Could not read {source} ({exc}). {_NOTHING_CHANGED}") from exc
+    from chavanni.core.storage_crypto import BACKUP_MAGIC, decrypt_backup_bytes
+
+    if head.startswith(BACKUP_MAGIC):
+        if key is None:
+            raise RestoreError(
+                "This backup is encrypted and needs this installation's master key. "
+                f"{_NOTHING_CHANGED}"
+            )
+        try:
+            data = decrypt_backup_bytes(key, source.read_bytes())
+        except Exception as exc:
+            raise RestoreError(
+                f"Could not decrypt {source} (it failed its encryption integrity check: {exc}). "
+                f"{_NOTHING_CHANGED}"
+            ) from exc
+        staged.write_bytes(data)
+        return staged
     shutil.copyfile(source, staged)
     # A copy of a database that was open may keep recent changes (or an unfinished transaction to
     # roll back) in its -wal / -journal file; SQLite applies it when the staged copy is opened.
@@ -438,7 +459,7 @@ def finalize_staged_database(
         conn.close()
 
 
-def check_backup_file(source: Path) -> None:
+def check_backup_file(source: Path, config: Config | None = None) -> None:
     """Check one backup file exactly as restore does, without changing it.
 
     Stages a private copy (with any `-wal`/`-journal` sidecar) and runs the same `_inspect` that
@@ -448,9 +469,22 @@ def check_backup_file(source: Path) -> None:
     source = source.expanduser()
     if not source.is_file():
         raise RestoreError(f"Backup file not found: {source}.")
+    key = None
+    from chavanni.core.storage_crypto import storage_key_for_db_path
+
+    if config is not None:
+        from chavanni.core.secrets import load_master_key
+        from chavanni.core.storage_crypto import StorageKey
+
+        try:
+            key = StorageKey(load_master_key(config))
+        except Exception:
+            key = None
+    if key is None:
+        key = storage_key_for_db_path(source, create=False)
     with tempfile.TemporaryDirectory(prefix="chavanni-check-") as tmp:
         try:
-            staged = _stage(source, Path(tmp))
+            staged = _stage(source, Path(tmp), key=key)
         except OSError as exc:
             raise RestoreError(f"Could not copy {source} for checking ({exc}).") from exc
         _inspect(staged, source)
@@ -612,14 +646,29 @@ def restore_database(
     lock_cm = db_lock.exclusive() if db_lock is not None else database_access_lock(config, exclusive=True)
     with lock_cm:
         with tempfile.TemporaryDirectory(dir=config.data_dir, prefix=".restore-") as tmp:
+            from chavanni.core.secrets import SecretKeyError, ensure_master_key, load_master_key
+            from chavanni.core.storage_crypto import BACKUP_MAGIC, StorageKey
+
+            head = source.open("rb").read(len(BACKUP_MAGIC))
+            if head.startswith(BACKUP_MAGIC):
+                try:
+                    restore_key = StorageKey(load_master_key(config))
+                except SecretKeyError as exc:
+                    raise RestoreError(
+                        "This backup is encrypted and needs this installation's master key. "
+                        f"Restore it on the original installation, or restore a full backup that "
+                        f"contains the key. {_NOTHING_CHANGED}"
+                    ) from exc
+            else:
+                restore_key = StorageKey(ensure_master_key(config))
             try:
-                staged = _stage(source, Path(tmp))
+                staged = _stage(source, Path(tmp), key=restore_key)
             except OSError as exc:
                 raise RestoreError(f"Could not copy {source} for checking ({exc}). {_NOTHING_CHANGED}") from exc
             source_version = _inspect(staged, source)
             if source_version < SCHEMA_VERSION:
                 try:
-                    migrate(staged, backup=False, report_path=live)
+                    migrate(staged, backup=False, report_path=live, storage_key=restore_key)
                 except MigrationError as exc:
                     raise RestoreError(
                         f"{source} has schema version {source_version} and could not be upgraded to "

@@ -29,6 +29,35 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+
+
+def _full_pan(conn: sqlite3.Connection, value: object) -> str:
+    from chavanni.core.pans import pan_by_db_value
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return str(pan_by_db_value(conn).get(text, text)).strip().upper()
+
+
+def _hydrate_account_row(conn: sqlite3.Connection, row: object | None) -> object | None:
+    if row is None:
+        return None
+    try:
+        data = dict(row)
+    except (TypeError, ValueError):
+        return row
+    if data.get("owner_pan"):
+        data["owner_pan"] = _full_pan(conn, data["owner_pan"])
+    return data
+
+
+def _load_import_content(conn: sqlite3.Connection, text: object) -> object:
+    value = json.loads(str(text))
+    from chavanni.core.storage_crypto import storage_key_for_conn
+
+    key = storage_key_for_conn(conn, create=False)
+    return key.unprotect_obj(value) if key is not None else value
 _FOLIO_NUMBER_RE = re.compile(r"^\s*(?:\d{5,}|\d+\s*/\s*\d+)\s*$")
 ACCOUNT_NAME_MAX_LENGTH = 100
 
@@ -306,9 +335,12 @@ def _chosen_manual_account(
     inst_isin: str | None = None,
 ) -> object:
     """The account picked from the list, if this person can enter this asset there."""
-    row = conn.execute(
-        "SELECT * FROM accounts WHERE id = ? AND status = 'active'", (int(account_id),)
-    ).fetchone()
+    row = _hydrate_account_row(
+        conn,
+        conn.execute(
+            "SELECT * FROM accounts WHERE id = ? AND status = 'active'", (int(account_id),)
+        ).fetchone(),
+    )
     if row is None:
         raise IngestionError("That account was not found. Pick another one.")
     if str(row["owner_pan"] or "").strip().upper() != pan:
@@ -579,23 +611,31 @@ def resolve_manual_account(
                 resolved.kind,
                 resolved.institution,
                 resolved.external_id,
-                clean_pan,
+                __import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, clean_pan),
                 resolved.holding_pattern or "single",
                 now,
                 now,
             ),
         )
-        row = conn.execute(
-            "SELECT * FROM accounts WHERE id = ?", (int(cur.lastrowid),)
-        ).fetchone()
+        row = _hydrate_account_row(
+            conn,
+            conn.execute(
+                "SELECT * FROM accounts WHERE id = ?", (int(cur.lastrowid),)
+            ).fetchone(),
+        )
     elif row["owner_pan"] is None and create:
+        from chavanni.core.pans import pan_db_value
+
         conn.execute(
             "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-            (clean_pan, now, int(row["id"])),
+            (pan_db_value(conn, clean_pan), now, int(row["id"])),
         )
-        row = conn.execute(
-            "SELECT * FROM accounts WHERE id = ?", (int(row["id"]),)
-        ).fetchone()
+        row = _hydrate_account_row(
+            conn,
+            conn.execute(
+                "SELECT * FROM accounts WHERE id = ?", (int(row["id"]),)
+            ).fetchone(),
+        )
     return resolved, row
 
 
@@ -710,12 +750,13 @@ def _active_rows(
     kind: str,
     planned_accounts: list[dict[str, object]] | None = None,
 ) -> list[object]:
-    rows: list[object] = list(
-        conn.execute(
+    rows: list[object] = [
+        _hydrate_account_row(conn, row)
+        for row in conn.execute(
             "SELECT * FROM accounts WHERE kind = ? AND status = 'active' ORDER BY id",
             (kind,),
         ).fetchall()
-    )
+    ]
     for row in planned_accounts or []:
         if row.get("kind") == kind and row.get("status", "active") == "active":
             rows.append(row)
@@ -727,13 +768,16 @@ def _find_exact_account(
     acc: ParsedAccount,
     planned_accounts: list[dict[str, object]] | None = None,
 ) -> object | None:
-    row = conn.execute(
-        """
-        SELECT * FROM accounts
-        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
-        """,
-        (acc.kind, acc.institution, acc.external_id),
-    ).fetchone()
+    row = _hydrate_account_row(
+        conn,
+        conn.execute(
+            """
+            SELECT * FROM accounts
+            WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
+            """,
+            (acc.kind, acc.institution, acc.external_id),
+        ).fetchone(),
+    )
     if row is not None:
         return row
     inst_key = account_name_key(acc.institution)
@@ -943,11 +987,14 @@ def validate_linked_account_pans(
         acc = by_key.get(acc_key)
         if acc is None:
             continue
-        row = conn.execute(
-            "SELECT owner_pan, institution, external_id, kind, holding_pattern "
-            "FROM accounts WHERE id = ?",
-            (target_id,),
-        ).fetchone()
+        row = _hydrate_account_row(
+            conn,
+            conn.execute(
+                "SELECT owner_pan, institution, external_id, kind, holding_pattern "
+                "FROM accounts WHERE id = ?",
+                (target_id,),
+            ).fetchone(),
+        )
         if row is None or row["owner_pan"] is None:
             continue
         target_pan = str(row["owner_pan"]).strip().upper()
@@ -1055,7 +1102,7 @@ def _account_named_by_earlier_import(
     ).fetchall()
     for r in rows:
         try:
-            content = json.loads(r["content"])
+            content = _load_import_content(conn, r["content"])
         except (TypeError, ValueError):
             continue
         if not isinstance(content, dict):
@@ -1089,6 +1136,7 @@ def _account_holder_pans(
     found: list[str] = []
     if row is None:
         row = conn.execute("SELECT * FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
+    row = _hydrate_account_row(conn, row)
     if row is not None and row["owner_pan"]:
         found.append(str(row["owner_pan"]).strip().upper())
     rows = conn.execute(
@@ -1100,7 +1148,7 @@ def _account_holder_pans(
     ).fetchall()
     for r in rows:
         try:
-            content = json.loads(r["content"])
+            content = _load_import_content(conn, r["content"])
         except (TypeError, ValueError):
             continue
         if not isinstance(content, dict):
@@ -1441,7 +1489,7 @@ def _joint_account_has_primary_statement(conn: sqlite3.Connection, account_id: i
     ).fetchall()
     for r in rows:
         try:
-            content = json.loads(r["content"])
+            content = _load_import_content(conn, r["content"])
         except (TypeError, ValueError):
             continue
         if not isinstance(content, dict):
@@ -1470,7 +1518,9 @@ def match_accounts(
     overrides = clean_account_overrides(conn, account_overrides)
     pins = clean_account_overrides(conn, account_pins)
     validate_linked_account_pans(conn, list(parsed.accounts), overrides, confirmations)
-    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
+    from chavanni.core.pans import pan_rows
+
+    known_pans = [str(r["pan"]) for r in pan_rows(conn)]
     assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     unconfirmed: list[UnconfirmedAccount] = []
     existing_acc_ids: dict[str, int] = {}
@@ -1508,7 +1558,9 @@ def match_accounts(
         override_id = overrides.get(key)
         pin_id = pins.get(key)
         if override_id is not None:
-            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (override_id,)).fetchone()
+            row = _hydrate_account_row(
+                conn, conn.execute("SELECT * FROM accounts WHERE id = ?", (override_id,)).fetchone()
+            )
             existing_pan = row["owner_pan"]
             existing_acc_ids[key] = override_id
             account_identities[key] = (
@@ -1538,7 +1590,9 @@ def match_accounts(
             )
             continue
         if pin_id is not None:
-            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (pin_id,)).fetchone()
+            row = _hydrate_account_row(
+                conn, conn.execute("SELECT * FROM accounts WHERE id = ?", (pin_id,)).fetchone()
+            )
             if row is not None and row["status"] == "active":
                 existing_pan = row["owner_pan"]
                 existing_acc_ids[key] = pin_id

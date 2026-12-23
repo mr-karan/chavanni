@@ -64,14 +64,20 @@ def run_backup(
     src.backup(dst, progress=_progress)
 
 
-def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: float | None = None) -> int:
+def write_checked_backup(
+    src: sqlite3.Connection,
+    dest: Path,
+    *,
+    busy_timeout: float | None = None,
+    key=None,
+) -> int:
     """Copy `src` to `dest` with the online backup API, verify it, then move it into place.
 
-    The copy is written to a uniquely named hidden temporary file next to `dest` (so concurrent
-    writers never share one), checked with `PRAGMA integrity_check`, flushed to disk and only then
-    renamed to `dest`, so `dest` is either absent or a complete, checked database. Returns the
-    copy's `PRAGMA user_version`.
+    With `key` (a StorageKey) the checked snapshot is written as an authenticated AES-GCM
+    container, never as a plain SQLite file. Returns the copy's `PRAGMA user_version`.
     """
+    if key is not None:
+        return _write_encrypted_backup(src, dest, key, busy_timeout=busy_timeout)
     ensure_private_dir(dest.parent)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     os.close(fd)
@@ -94,5 +100,41 @@ def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: f
     except BaseException:
         for leftover in (tmp, tmp.with_name(tmp.name + "-wal"), tmp.with_name(tmp.name + "-shm")):
             leftover.unlink(missing_ok=True)
+        raise
+    return version
+
+
+def _write_encrypted_backup(
+    src: sqlite3.Connection, dest: Path, key, *, busy_timeout: float | None = None
+) -> int:
+    import tempfile
+
+    from chavanni.core.permissions import PRIVATE_FILE_MODE
+    from chavanni.core.storage_crypto import encrypt_backup_bytes
+
+    mem = sqlite3.connect(":memory:")
+    try:
+        run_backup(src, mem, busy_timeout=busy_timeout)
+        problems = integrity_problems(mem)
+        if problems:
+            raise BackupError(f"Backup integrity_check failed: {'; '.join(problems)}")
+        version = int(mem.execute("PRAGMA user_version").fetchone()[0])
+        raw = bytes(mem.serialize())
+    finally:
+        mem.close()
+    encrypted = encrypt_backup_bytes(key, raw)
+    ensure_private_dir(dest.parent)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(fd, PRIVATE_FILE_MODE)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(encrypted)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(dest)
+        fsync_dir(dest.parent)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
         raise
     return version

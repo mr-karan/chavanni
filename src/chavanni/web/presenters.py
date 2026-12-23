@@ -327,7 +327,11 @@ def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
     """A download file-name part for a PAN scope: its label, never the PAN itself."""
     if pan is None:
         return "family"
-    row = conn.execute("SELECT label, pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()
+    from chavanni.core.pans import pan_db_value
+
+    row = conn.execute(
+        "SELECT label, pan_id FROM pans WHERE pan = ?", (pan_db_value(conn, pan),)
+    ).fetchone()
     if row is None:
         return "pan"
     label = _safe_filename_part(str(row["label"]).replace(" ", "_"))

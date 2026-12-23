@@ -397,7 +397,7 @@ def test_mcp_restricted_memo_is_fresh_and_mcp_does_not_mutate_shared_cached_ledg
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     _, _, full = create_mcp_token(conn, "full")
     _, _, only_a = create_mcp_token(conn, "a", allowed_pan_ids=[ids["ABCDE1234F"]])
     sess = create_session(conn, scope="full")

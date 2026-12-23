@@ -151,6 +151,29 @@ def validate_db_bytes(db_bytes: bytes, label: str) -> tuple[int, int]:
     return version, secret_count
 
 
+def _db_has_encrypted_pans(db_bytes: bytes) -> bool:
+    try:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.deserialize(db_bytes)
+            tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if "pans" not in tables:
+                return False
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(pans)")}
+            if "pan_enc" not in cols:
+                return False
+            return bool(
+                conn.execute("SELECT 1 FROM pans WHERE pan_enc IS NOT NULL LIMIT 1").fetchone()
+            )
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def _existing_data_present(config: Config) -> bool:
     if config.db_path.exists() and config.db_path.stat().st_size > 0:
         return True
@@ -642,14 +665,18 @@ def install_state_atomically(
             )
         except ConfigError as exc:
             raise RestoreError(f"{exc} Nothing was changed.") from exc
-    imports: dict[str, bytes] = {}
+    safe_imports: dict[str, bytes] = {}
     for rel, content in state.imports.items():
-        safe_rel = safe_import_relpath(rel)
-        imports[safe_rel] = content
+        safe_imports[safe_import_relpath(rel)] = content
     source_version, secret_count = validate_db_bytes(state.db_bytes, label)
     if secret_count and state.config_files.get("master.key") is None:
         raise RestoreError(
             "The backup contains encrypted secrets but no master key, so they could not be read. "
+            "Nothing was changed."
+        )
+    if _db_has_encrypted_pans(state.db_bytes) and state.config_files.get("master.key") is None:
+        raise RestoreError(
+            "The backup contains encrypted PANs but no master key, so they could not be read. "
             "Nothing was changed."
         )
     if _existing_data_present(config) and not allow_overwrite:
@@ -657,6 +684,26 @@ def install_state_atomically(
             f"Existing Chavanni data was found in {config.data_dir} or {config.config_dir}. "
             "Refusing to overwrite it without --yes. Nothing was changed."
         )
+
+    restored_master = state.config_files.get("master.key")
+    if restored_master is not None:
+        from chavanni.core.storage_crypto import RAW_MAGIC, StorageKey
+
+        legacy_key = StorageKey(bytes(restored_master))
+    elif source_version < SCHEMA_VERSION:
+        from chavanni.core.secrets import ensure_master_key
+        from chavanni.core.storage_crypto import RAW_MAGIC, StorageKey
+
+        legacy_key = StorageKey(ensure_master_key(config))
+    else:
+        from chavanni.core.storage_crypto import RAW_MAGIC
+
+        legacy_key = None
+    imports: dict[str, bytes] = {}
+    for rel, content in safe_imports.items():
+        if legacy_key is not None and not content.startswith(RAW_MAGIC):
+            content = legacy_key.encrypt_raw(content)
+        imports[rel] = content
 
     # Room check before writing anything (including the pre-restore copy and stage).
     needed = len(state.db_bytes) + sum(len(v) for v in imports.values())
@@ -730,7 +777,20 @@ def install_state_atomically(
             _write_private_file(staged_db, state.db_bytes)
             if source_version < SCHEMA_VERSION:
                 try:
-                    migrate(staged_db, backup=False, report_path=config.db_path)
+                    from chavanni.core.secrets import ensure_master_key
+                    from chavanni.core.storage_crypto import StorageKey
+
+                    restored_key_bytes = state.config_files.get("master.key")
+                    if restored_key_bytes is not None:
+                        restore_key = StorageKey(bytes(restored_key_bytes))
+                    else:
+                        restore_key = StorageKey(ensure_master_key(config))
+                    migrate(
+                        staged_db,
+                        backup=False,
+                        report_path=config.db_path,
+                        storage_key=restore_key,
+                    )
                 except MigrationError as exc:
                     raise RestoreError(
                         f"{label} has schema version {source_version} and could not be upgraded to "

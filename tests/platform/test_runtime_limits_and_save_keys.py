@@ -88,7 +88,7 @@ def _tool_text(client: TestClient, token: str, tool: str, args: dict | None = No
 def test_mcp_unknown_person_is_an_error_with_known_people_and_accepts_pan_id(tmp_path: Path) -> None:
     cfg, conn, client, _sess = _setup(tmp_path)
     _, _, full = create_mcp_token(conn, "full")
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     _, _, only_a = create_mcp_token(conn, "A only", allowed_pan_ids=[ids[PAN_A]])
     with client:
         # Unknown label / masked / PAN: the reason and the masked known people reach the client.
@@ -140,7 +140,10 @@ def test_mcp_other_arguments_are_not_silently_ignored(tmp_path: Path) -> None:
 def test_mcp_overview_twr_matches_api_whole_history_and_says_the_period(tmp_path: Path) -> None:
     cfg, conn, client, _sess = _setup(tmp_path)
     _, _, full = create_mcp_token(conn, "full")
-    pan_a_id = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)).fetchone()[0]
+    pan_a_id = conn.execute(
+        "SELECT pan_id FROM pans WHERE pan = ?",
+        (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN_A),),
+    ).fetchone()[0]
     with client:
         text = _tool_text(client, full, "get_overview", {"pan": PAN_A})
         assert not text
@@ -210,7 +213,10 @@ def test_manual_save_key_is_idempotent_and_refuses_different_content(tmp_path: P
         )
         assert {"save_key", "save_fingerprint"} <= detail.keys()
         # The spreadsheet CSV does not show the key; the archive keeps it.
-        pid = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)).fetchone()[0]
+        pid = conn.execute(
+            "SELECT pan_id FROM pans WHERE pan = ?",
+            (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN_A),),
+        ).fetchone()[0]
         csv_export = client.get(f"/api/export/ledger.csv?pan_id={pid}")
         assert csv_export.status_code == 200 and "save_key" not in csv_export.text
         from chavanni.core.ledger_export import export_ledger_archive, parse_ledger_export

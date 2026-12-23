@@ -981,7 +981,15 @@ def build_contribution_for_import(
             f"The saved file for import #{import_file_id} is a symbolic link; it was not read."
         )
     if saved_path.is_file():
-        candidate_bytes = saved_path.read_bytes()
+        from chavanni.core.storage_crypto import read_raw_file, storage_key_for_conn
+
+        try:
+            candidate_bytes = read_raw_file(saved_path, storage_key_for_conn(conn, create=False))
+        except Exception as exc:
+            raise IngestionError(
+                f"The saved file for import #{import_file_id} has changed since it was imported "
+                "(its hash differs or it could not be read). Upload the file again."
+            ) from exc
         if hashlib.sha256(candidate_bytes).hexdigest() != str(row["sha256"]):
             raise IngestionError(
                 f"The saved file for import #{import_file_id} has changed since it was imported "

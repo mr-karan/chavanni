@@ -826,7 +826,7 @@ def test_cli_lists_pan_ids_without_the_full_pan(
 ) -> None:
     _cli_env(tmp_path, monkeypatch)
     conn = connect_rw(Config.load().db_path)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     labels = [r["label"] for r in conn.execute("SELECT label FROM pans")]
     conn.close()
     capsys.readouterr()
@@ -926,7 +926,7 @@ def test_pan_limited_token_results_are_not_labelled_family(tmp_path: Path) -> No
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
+    ids = __import__("chavanni.core.pans", fromlist=["pan_ids"]).pan_ids(conn)
     _, _, limited = create_mcp_token(conn, "A only", allowed_pan_ids=[ids[PAN_A]])
     _, _, full = create_mcp_token(conn, "all")
     conn.close()

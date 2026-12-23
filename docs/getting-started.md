@@ -30,7 +30,7 @@ Open **Chavanni** from your applications menu. It opens your browser already sig
 
 - **Background jobs need the app running:** price updates, alerts, and email imports only run while your computer is on and Chavanni is open; missed jobs catch up once on the next start.
 - **Single-computer access:** accessing Chavanni from a phone or another computer requires a server setup (`chavanni web`, Docker Compose, or systemd below).
-- **Back up off the machine:** a lost or broken computer means lost data — configure a second backup folder (such as an external drive or synced folder) in **Settings → Sync & Backups**, and periodically save an encrypted full backup so your master key, `config.toml`, and raw statements are preserved too.
+- **Back up off the machine:** a lost or broken computer means lost data — configure a second backup folder (such as an external drive or synced folder) in **Settings → Sync & Backups**, and periodically save an encrypted full backup so your master key, `config.toml`, and raw statements are preserved too. Daily/monthly backups are encrypted with your local master key, so keep that key or a full backup if you need to restore them on another machine.
 
 ### Upgrading the desktop app
 

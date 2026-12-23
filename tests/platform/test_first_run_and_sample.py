@@ -176,7 +176,10 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
         )
         assert secret.status_code == 200, secret.text
         assert (cfg.data_dir / "sample" / "config" / "master.key").is_file()
-        assert not (cfg.config_dir / "master.key").exists()
+        assert (
+            (cfg.data_dir / "sample" / "config" / "master.key").read_bytes()
+            != (cfg.config_dir / "master.key").read_bytes()
+        )
 
         # Backup job runs against sample backups only.
         backup = client.post("/api/jobs/backup/run", headers=sample_headers)

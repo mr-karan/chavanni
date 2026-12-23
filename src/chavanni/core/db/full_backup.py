@@ -299,6 +299,17 @@ def _read_master_key_for_backup(config: Config, conn: sqlite3.Connection) -> byt
             f"Master key not found at {key_path}, but the database has {secret_count} encrypted "
             "secret(s). A complete backup needs the master key; restore or create it first."
         )
+    try:
+        encrypted_pans = int(
+            conn.execute("SELECT count(*) FROM pans WHERE pan_enc IS NOT NULL").fetchone()[0]
+        )
+    except sqlite3.Error:
+        encrypted_pans = 0
+    if encrypted_pans:
+        raise BackupError(
+            f"Master key not found at {key_path}, but the database has {encrypted_pans} encrypted "
+            "PAN(s). A complete backup needs the master key; restore or create it first."
+        )
     return None
 
 
@@ -436,6 +447,13 @@ def verify_full_backup_bytes(encrypted: bytes, passphrase: str) -> FullBackupCon
     if secret_count and contents.master_key is None:
         raise RestoreError(
             "The backup contains encrypted secrets but no master key, so they could not be read. "
+            "Nothing was changed."
+        )
+    from chavanni.core.db.atomic_restore import _db_has_encrypted_pans
+
+    if _db_has_encrypted_pans(contents.db_bytes) and contents.master_key is None:
+        raise RestoreError(
+            "The backup contains encrypted PANs but no master key, so they could not be read. "
             "Nothing was changed."
         )
     return contents
@@ -618,6 +636,13 @@ def prepare_full_backup_state(
     if secret_count and contents.master_key is None:
         raise RestoreError(
             "The backup contains encrypted secrets but no master key, so they could not be read. "
+            "Nothing was changed."
+        )
+    from chavanni.core.db.atomic_restore import _db_has_encrypted_pans
+
+    if _db_has_encrypted_pans(contents.db_bytes) and contents.master_key is None:
+        raise RestoreError(
+            "The backup contains encrypted PANs but no master key, so they could not be read. "
             "Nothing was changed."
         )
     if validate_config and contents.config_toml is not None:

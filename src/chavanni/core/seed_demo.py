@@ -28,16 +28,19 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
     fy_prev_end = date(fy_start.year, 3, 31)
     start_month = date(today.year - 3, today.month, 1)
 
+    from chavanni.core.pans import ensure_pan, pan_db_value
+
     with write_tx(conn):
         # 1. Family PANs
-        conn.execute(
-            "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, 1, ?)",
-            ("ABCDE1234F", "Aarav (Primary)", now),
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, 0, ?)",
-            ("FGHIJ5678K", "Meera (Spouse)", now),
-        )
+        for pan, label, primary in (
+            ("ABCDE1234F", "Aarav (Primary)", 1),
+            ("FGHIJ5678K", "Meera (Spouse)", 0),
+        ):
+            dbpan = ensure_pan(conn, pan, now, label=label, is_primary_override=primary)
+            conn.execute(
+                "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
+                (label, primary, dbpan),
+            )
 
         # 2. Accounts
         accounts_spec = [
@@ -67,7 +70,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 INSERT OR IGNORE INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
                 VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
                 """,
-                (kind, inst_name, ext_id, pan, now, now),
+                (kind, inst_name, ext_id, pan_db_value(conn, pan), now, now),
             )
             acc_row = conn.execute(
                 "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ?",

@@ -563,7 +563,8 @@ def test_linked_account_of_another_pan_is_refused_in_preview_and_commit(tmp_path
     p = preview_import(conn, other_raw, "other.csv")
     commit_import(conn, cfg, p, other_raw, pan_confirmations={u.account_key: OTHER_PAN for u in p.unconfirmed_accounts})
     other_acc = conn.execute(
-        "SELECT id FROM accounts WHERE owner_pan = ? AND status = 'active'", (OTHER_PAN,)
+        "SELECT id FROM accounts WHERE owner_pan = ? AND status = 'active'",
+        (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, OTHER_PAN),),
     ).fetchone()[0]
     file_raw = chavanni_file(
         ("CDSL-LINK", PAN, "equity", HDFC, "HDFCBANK", "HDFC Bank Ltd", "BUY", "2026-04-10", "10", "100", "1000", "0")
@@ -646,7 +647,7 @@ def test_linked_account_without_pan_requires_a_pan(tmp_path: Path) -> None:
             headers=ORIGIN,
         )
         assert done.status_code == 200, done.text
-    assert conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()[0] == PAN
+    assert __import__("chavanni.core.pans", fromlist=["decrypt_pan_value"]).decrypt_pan_value(conn, conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()[0]) == PAN
     conn.close()
 
 

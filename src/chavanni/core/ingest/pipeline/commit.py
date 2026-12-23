@@ -100,18 +100,17 @@ from chavanni.core.ledger_export import (
     commit_ledger_export,
 )
 from chavanni.core.log_redaction import redact_text_keep_example
+from chavanni.core.pans import ensure_pan, pan_db_value
 from chavanni.core.secrets import mask_pan
+from chavanni.core.storage_crypto import (
+    require_storage_key_for_conn,
+    write_encrypted_raw_file,
+)
 
 
-def _upsert_pan(conn: sqlite3.Connection, pan: str, now: str) -> None:
-    existing = conn.execute("SELECT pan FROM pans WHERE pan = ?", (pan,)).fetchone()
-    if existing is None:
-        is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
-        label = "Primary" if is_first else f"Member {pan[-4:]}"
-        conn.execute(
-            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
-            (pan, label, 1 if is_first else 0, now),
-        )
+def _upsert_pan(conn: sqlite3.Connection, pan: str, now: str) -> str:
+    return ensure_pan(conn, pan, now)
+
 
 def _upsert_account(
     conn: sqlite3.Connection,
@@ -162,7 +161,7 @@ def _upsert_account(
         if effective_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-                (effective_pan, now, acc_id),
+                (pan_db_value(conn, effective_pan), now, acc_id),
             )
         return acc_id
 
@@ -177,7 +176,7 @@ def _upsert_account(
             acc.kind,
             acc.institution,
             acc.external_id,
-            effective_pan,
+            pan_db_value(conn, effective_pan) if effective_pan else None,
             acc.holding_pattern,
             now if effective_pan else None,
             now,
@@ -513,7 +512,8 @@ def commit_import(
     config.ensure_dirs()
     raw_dest = guard_sample_write(config, config.imports_dir / preview.file_sha256)
     if not raw_dest.exists():
-        raw_dest.write_bytes(raw_bytes)
+        key = require_storage_key_for_conn(conn, create=True)
+        write_encrypted_raw_file(raw_dest, raw_bytes, key)
 
     return outcome.result
 
@@ -636,11 +636,21 @@ def _import_transaction(
     if extra_summary:
         summary.update(extra_summary)
 
+    from chavanni.core.log_redaction import mask_pans_in_filename
+    from chavanni.core.pans import pan_rows
+
+    known_pans = [str(r["pan"]) for r in pan_rows(conn)]
+    stored_filename = mask_pans_in_filename(preview.filename, known_pans)
+    if isinstance(summary.get("warnings"), list):
+        summary["warnings"] = [
+            mask_pans_in_filename(w, known_pans) if isinstance(w, str) else w
+            for w in summary["warnings"]
+        ]
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
         conn.execute(
             "UPDATE import_files SET filename = ?, status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
-            (preview.filename, now, json.dumps(summary), import_file_id),
+            (stored_filename, now, json.dumps(summary), import_file_id),
         )
         conn.execute(
             "DELETE FROM statement_snapshots WHERE import_file_id = ?",
@@ -662,7 +672,7 @@ def _import_transaction(
             """,
             (
                 preview.file_sha256,
-                preview.filename,
+                stored_filename,
                 preview.parser_version,
                 preview.source_kind,
                 now,
@@ -707,7 +717,7 @@ def _import_transaction(
                 conn.execute(
                     "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? "
                     "WHERE id = ? AND owner_pan IS NULL",
-                    (pan, now, acc_id),
+                    (pan_db_value(conn, pan), now, acc_id),
                 )
         elif acc.account_key in pins:
             acc_id = int(pins[acc.account_key])
@@ -715,7 +725,7 @@ def _import_transaction(
                 conn.execute(
                     "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? "
                     "WHERE id = ? AND owner_pan IS NULL",
-                    (pan, now, acc_id),
+                    (pan_db_value(conn, pan), now, acc_id),
                 )
         else:
             acc_id = _upsert_account(
@@ -738,7 +748,12 @@ def _import_transaction(
             (acc_id,),
         ).fetchone()
         account_ids[acc.account_key] = acc_id
-        account_pans[acc.account_key] = acc_row["owner_pan"]
+        if acc_row["owner_pan"]:
+            from chavanni.core.pans import decrypt_pan_value
+
+            account_pans[acc.account_key] = decrypt_pan_value(conn, acc_row["owner_pan"])
+        else:
+            account_pans[acc.account_key] = None
         account_identities[acc.account_key] = (
             acc_row["kind"], acc_row["institution"], acc_row["external_id"],
         )
@@ -1675,7 +1690,8 @@ def _store_skipped_conflict_decisions(
             continue
         ev = diff.event
         kind, institution, external_id = account_identities[ev.account_key]
-        pan = account_pans.get(ev.account_key) or ""
+        pan_full = account_pans.get(ev.account_key) or ""
+        pan = pan_db_value(conn, pan_full) if pan_full else ""
         incoming_fp = incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
         action = conflict_actions.get(diff.row_index, "skip")
         if action == "skip":
@@ -1801,7 +1817,10 @@ def _store_commit(
         # Every account of the PAN, whichever account a replay's preview looks at.
         same_pan = [
             int(r[0])
-            for r in conn.execute("SELECT id FROM accounts WHERE owner_pan = ? AND id != ?", (pan, acc_id))
+            for r in conn.execute(
+                "SELECT id FROM accounts WHERE owner_pan = ? AND id != ?",
+                (pan_db_value(conn, pan), acc_id),
+            )
         ] if pan else []
         group_ids = link_groups.group_of(int(inst_id))
         found = [
@@ -1847,8 +1866,11 @@ def _store_commit(
         "force_reparse": force_reparse,
     }
     assert seq == next_seq(conn, "import_commits")
+    from chavanni.core.storage_crypto import storage_key_for_conn
+
+    key = storage_key_for_conn(conn, create=False)
     instruments = json.dumps(sorted(set(instrument_ids.values())))
-    text = json.dumps(content)
+    text = json.dumps(key.protect_obj(content) if key is not None else content)
     sha = content_checksum(text)
     conn.execute(
         "INSERT INTO import_commits (seq, import_file_id, instruments, content, content_sha, checksum) "

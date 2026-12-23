@@ -854,11 +854,14 @@ def set_account_link(
     broker = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
     if broker is None:
         raise ValueError("Account not found.")
+    from chavanni.core.pans import pan_by_db_value
+
+    pan_map = pan_by_db_value(conn)
     if broker["status"] != "active" or broker["superseded_by"] is not None:
         raise ValueError("Only an active broker account can be linked.")
     if account_role_of_fields(broker["kind"], broker["institution"], broker["external_id"]) != "broker":
         raise ValueError("Only a broker account can settle into a demat or fund folio account.")
-    owner = broker["owner_pan"]
+    owner = pan_map.get(str(broker["owner_pan"]), broker["owner_pan"]) if broker["owner_pan"] else None
     if not owner:
         raise ValueError("Give the broker account an owner PAN before linking it.")
     if outside and holds_in_account_id is not None:
@@ -888,7 +891,12 @@ def set_account_link(
         if target_kind is not None and target_kind != inferred:
             raise ValueError("A broker account can only be linked to a demat or fund folio account.")
         kind = inferred
-        if target["owner_pan"] != owner:
+        target_owner = (
+            pan_map.get(str(target["owner_pan"]), target["owner_pan"])
+            if target["owner_pan"]
+            else None
+        )
+        if target_owner != owner:
             raise ValueError("Only accounts of the same holder can be linked.")
     elif outside:
         kind = "demat"

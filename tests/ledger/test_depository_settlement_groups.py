@@ -748,7 +748,7 @@ def test_mutual_fund_folio_never_pools_with_broker(env) -> None:
             kind, institution, external_id, owner_pan, holding_pattern, status, created_at
         ) VALUES ('mf_folio', 'CAMS', '12345/67', ?, 'single', 'active', '2025-01-01T00:00:00+00:00')
         """,
-        (PAN,),
+        (__import__("chavanni.core.pans", fromlist=["pan_db_value"]).pan_db_value(conn, PAN),),
     )
     acc_id = int(cur.lastrowid)
     conn.execute(

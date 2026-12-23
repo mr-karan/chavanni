@@ -1052,9 +1052,9 @@ def test_damaged_backups_are_skipped_and_named_and_cache_holds(tmp_path: Path, m
     real_check = restore_mod.check_backup_file
     calls: list[Path] = []
 
-    def counted(path: Path) -> None:
+    def counted(path: Path, config=None) -> None:
         calls.append(path)
-        real_check(path)
+        real_check(path, config)
 
     monkeypatch.setattr(restore_mod, "check_backup_file", counted)
     with _client(cfg, conn) as client:
@@ -1469,7 +1469,7 @@ def test_a_backup_check_that_could_not_run_is_tried_again(tmp_path: Path, monkey
     path.write_bytes(b"x")
     calls: list[int] = []
 
-    def check(_path: Path) -> None:
+    def check(_path: Path, config=None) -> None:
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("could not copy") from OSError(28, "No space left on device")
