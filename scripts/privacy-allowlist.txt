@@ -29,4 +29,5 @@ host chavanni.local
 
 # Lockfiles are generated and full of version strings and hashes.
 skip uv.lock
+skip apps/*/uv.lock
 skip frontend/pnpm-lock.yaml
