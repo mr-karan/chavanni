@@ -167,14 +167,21 @@ def match_clean_unit_ratio(
     return matches[0]
 
 
+def _format_plain_decimal(val: Decimal) -> str:
+    s = format(val, "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s or "0"
+
+
 def format_reconcile_ratio_hint(
     reported_units: Decimal,
     computed_units: Decimal,
     match: CleanRatioMatch,
 ) -> str:
     """Human-readable read-only Reconcile hint for a clean equity/ETF unit ratio mismatch."""
-    rep_txt = format(reported_units.normalize(), "f").rstrip("0").rstrip(".") or "0"
-    cmp_txt = format(computed_units.normalize(), "f").rstrip("0").rstrip(".") or "0"
+    rep_txt = _format_plain_decimal(reported_units)
+    cmp_txt = _format_plain_decimal(computed_units)
     mult_txt = _format_multiplier(match.num, match.den)
     if match.is_forward:
         bonus = match.bonus_ratio

@@ -690,22 +690,32 @@ export const InboxReviewTab: React.FC<{
                   </div>
                 )}
 
-                {(detail.proposal_warnings?.length ?? 0) > 0 && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12.5px] space-y-1"
-                  >
-                    {(detail.proposal_warnings ?? []).map((w, idx) => (
-                      <div key={idx} className="flex items-start gap-2">
-                        <AlertTriangle
-                          className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5"
-                          aria-hidden="true"
-                        />
-                        <span>{w}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {(() => {
+                  const selectedOptId = String(
+                    ownerChoices.selected_option_id || detail.options?.[0]?.id || ""
+                  );
+                  const selectedOpt = (detail.options ?? []).find((o) => o.id === selectedOptId);
+                  const activeWarnings = selectedOpt
+                    ? selectedOpt.warnings ?? []
+                    : detail.proposal_warnings ?? [];
+                  if (activeWarnings.length === 0) return null;
+                  return (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12.5px] space-y-1"
+                    >
+                      {activeWarnings.map((w, idx) => (
+                        <div key={idx} className="flex items-start gap-2">
+                          <AlertTriangle
+                            className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {loadingDetail && (
                   <div className="text-[13px] text-[var(--cv-ink-muted)] py-4">

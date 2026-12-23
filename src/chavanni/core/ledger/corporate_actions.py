@@ -1530,6 +1530,9 @@ def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             instrument_id=resolved.instrument_id,
             action_kind=resolved.action_kind,
             ex_date=resolved.ex_date.isoformat(),
+            new_instrument_id=resolved.new_instrument_id,
+            new_isin=resolved.new_isin,
+            new_name=resolved.new_name,
         )
         return action_id
 

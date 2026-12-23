@@ -263,3 +263,62 @@ def test_independent_exchange_outcomes_and_data_health_feed_error(tmp_path: Path
         assert "feed_error:sync-corporate-actions" in err_keys
     finally:
         conn.close()
+
+
+def test_bse_gap_fill_does_not_skip_newly_imported_second_bse_only_share(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    migrate(db_path, backup=False)
+    conn = connect_rw(db_path)
+    try:
+        iid_a = _seed_equity(conn, isin="INE999B01015", symbol="BSEA")
+        iid_b = _seed_equity(conn, isin="INE999B02013", symbol="BSEB")
+        record_nse_bhavcopy_membership(
+            conn,
+            [BhavcopyRow(date(2026, 12, 22), "INFY", "EQ", "INE009A01021", Decimal("1500"), Decimal("1490"))],
+        )
+        # Share A already has a price on 2026-12-21, Share B does NOT!
+        with write_tx(conn):
+            conn.execute(
+                """
+                INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+                VALUES (?, '2026-12-21', 'bse_bhavcopy', '100.00', '99.00', 'INR')
+                """,
+                (iid_a,),
+            )
+
+        day21_csv = "\n".join(
+            [
+                "TradDt,FinInstrmId,ISIN,TckrSymb,FinInstrmNm,SctySrs,ClsPric,PrvsClsgPric",
+                "2026-12-21,500001,INE999B01015,BSEA,BSE A Ltd,B,100.00,99.00",
+                "2026-12-21,500002,INE999B02013,BSEB,BSE B Ltd,B,500.00,495.00",
+            ]
+        )
+        day22_csv = "\n".join(
+            [
+                "TradDt,FinInstrmId,ISIN,TckrSymb,FinInstrmNm,SctySrs,ClsPric,PrvsClsgPric",
+                "2026-12-22,500001,INE999B01015,BSEA,BSE A Ltd,B,101.00,100.00",
+                "2026-12-22,500002,INE999B02013,BSEB,BSE B Ltd,B,505.00,500.00",
+            ]
+        )
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if "20261221" in u:
+                return httpx.Response(200, text=day21_csv)
+            if "20261222" in u:
+                return httpx.Response(200, text=day22_csv)
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        res = sync_bse_bhavcopy(conn, client, as_of=date(2026, 12, 22), gap_fill_days=3)
+        assert "2026-12-21" in res["days_processed"]
+        b_px = conn.execute(
+            "SELECT as_of, price FROM prices WHERE instrument_id = ? ORDER BY as_of",
+            (iid_b,),
+        ).fetchall()
+        assert [(r["as_of"], r["price"]) for r in b_px] == [
+            ("2026-12-21", "500.00"),
+            ("2026-12-22", "505.00"),
+        ]
+    finally:
+        conn.close()

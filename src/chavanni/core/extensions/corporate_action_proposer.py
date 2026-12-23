@@ -148,7 +148,7 @@ def _price_ratio_on_ex_date(
         except InvalidOperation:
             pass
     for fr in feed_rows:
-        if fr["prev_close"] and fr["close_price"]:
+        if str(fr["trade_date"]) == ex_date_iso and fr["prev_close"] and fr["close_price"]:
             try:
                 prv = Decimal(str(fr["prev_close"]))
                 cls = Decimal(str(fr["close_price"]))
@@ -413,12 +413,14 @@ def run_corporate_action_proposer(
                             "Verify the ratio against the official corporate circular before approving."
                         )
                 title_parts = []
-                if nse_split:
-                    title_parts.append(f"Split {nse_split[0]}:{nse_split[1]}")
-                if nse_bonus:
-                    title_parts.append(f"Bonus {nse_bonus[0]}:{nse_bonus[1]}")
-                if nse_new_isin:
-                    title_parts.append("ISIN change")
+                for op in remaining_ops:
+                    ak = str(op.get("action_kind") or "")
+                    if ak == "SPLIT":
+                        title_parts.append(f"Split {op['ratio_num']}:{op['ratio_den']}")
+                    elif ak == "BONUS":
+                        title_parts.append(f"Bonus {op['ratio_num']}:{op['ratio_den']}")
+                    elif ak == "ISIN_CHANGE":
+                        title_parts.append("ISIN change")
                 title = f"{inst_name}: {' + '.join(title_parts)} ({ex_iso})"
                 enqueue_change_set(
                     conn,
@@ -428,7 +430,11 @@ def run_corporate_action_proposer(
                     evidence=nse_exec_evidence,
                     retry_key=_retry_key(
                         f"builtin:ca:nse:{canon_isin}:{ex_iso}",
-                        {"ops": remaining_ops, "warnings": warnings},
+                        {
+                            "ops": remaining_ops,
+                            "evidence": nse_exec_evidence,
+                            "warnings": warnings,
+                        },
                     ),
                     title=title,
                     proposal_meta={
@@ -458,15 +464,16 @@ def run_corporate_action_proposer(
             }
             if r["record_date"]:
                 notice_op["record_date"] = str(r["record_date"])
+            notice_ev = [_row_evidence(r)]
             enqueue_change_set(
                 conn,
                 operations=[notice_op],
                 producer=PRODUCER,
                 producer_label=PRODUCER_LABEL,
-                evidence=[_row_evidence(r)],
+                evidence=notice_ev,
                 retry_key=_retry_key(
                     f"builtin:ca:notice:{canon_isin}:{ex_iso}:{nkind}",
-                    {"purpose": purpose_text},
+                    {"op": notice_op, "evidence": notice_ev},
                 ),
                 title=f"{inst_name}: {nkind.replace('_', ' ').title()} needs details ({ex_iso})",
                 proposal_meta={
@@ -521,7 +528,7 @@ def run_corporate_action_proposer(
                             evidence=ev,
                             retry_key=_retry_key(
                                 f"builtin:ca:bse:{canon_isin}:{ex_iso}:split_isin",
-                                {"ops": remaining},
+                                {"ops": remaining, "evidence": ev},
                             ),
                             title=f"{inst_name}: Split {ratio.label} + ISIN change ({ex_iso})",
                             proposal_meta={
@@ -564,7 +571,7 @@ def run_corporate_action_proposer(
                             evidence=ev,
                             retry_key=_retry_key(
                                 f"builtin:ca:bse:notice:{canon_isin}:{ex_iso}",
-                                {"new_isin": new_isin, "prv": str(prv), "cls": str(cls)},
+                                {"op": notice_op, "evidence": ev},
                             ),
                             title=f"{inst_name}: ISIN change needs details ({ex_iso})",
                             proposal_meta={
@@ -593,7 +600,7 @@ def run_corporate_action_proposer(
                             evidence=ev,
                             retry_key=_retry_key(
                                 f"builtin:ca:bse:{canon_isin}:{ex_iso}:isin",
-                                {"ops": ops},
+                                {"ops": ops, "evidence": ev},
                             ),
                             title=f"{inst_name}: ISIN change -> {new_isin} ({ex_iso})",
                             proposal_meta={
@@ -652,7 +659,7 @@ def run_corporate_action_proposer(
                     evidence=ev,
                     retry_key=_retry_key(
                         f"builtin:ca:bse:{canon_isin}:{ex_iso}:choice",
-                        {"split": split_op, "bonus": bonus_op},
+                        {"choices": choices, "evidence": ev},
                     ),
                     title=f"{inst_name}: Split {ratio.label} or Bonus {b_num}:{b_den} ({ex_iso})",
                     proposal_meta={
@@ -671,7 +678,7 @@ def run_corporate_action_proposer(
                     evidence=ev,
                     retry_key=_retry_key(
                         f"builtin:ca:bse:{canon_isin}:{ex_iso}:consolidation",
-                        {"split": split_op},
+                        {"split": split_op, "evidence": ev},
                     ),
                     title=f"{inst_name}: Consolidation {ratio.label} ({ex_iso})",
                     proposal_meta={

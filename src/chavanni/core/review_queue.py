@@ -316,12 +316,117 @@ def _sanitize_proposal_meta(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+_TARGET_STOPWORDS = frozenset(
+    {"LTD", "LIMITED", "THE", "OF", "AND", "FOR", "CO", "INC", "PVT", "PRIVATE", "CORP", "PLC"}
+)
+
+
+def _significant_name_tokens(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    cleaned = "".join(ch.upper() if ch.isalnum() else " " for ch in text)
+    return {
+        tok
+        for tok in cleaned.split()
+        if len(tok) >= 3 and tok not in _TARGET_STOPWORDS
+    }
+
+
+def _notice_matches_target_company(
+    purpose_text: str,
+    target_isin: str | None,
+    target_name: str | None,
+) -> bool:
+    upper_purpose = purpose_text.upper()
+    if target_isin and target_isin.upper() in upper_purpose:
+        return True
+    name_tokens = _significant_name_tokens(target_name)
+    if not name_tokens:
+        return False
+    purpose_tokens = _significant_name_tokens(purpose_text)
+    return bool(name_tokens & purpose_tokens)
+
+
+def _notice_already_recorded(conn: sqlite3.Connection, notice_op: Mapping[str, Any]) -> bool:
+    """Suppress a redundant DEMERGER/MERGER notice when a matching live action is already recorded."""
+    from chavanni.core.ledger.isin_history import canonical_instrument_id, instrument_group_ids
+
+    nkind = str(notice_op.get("notice_kind") or "").upper()
+    if nkind not in ("DEMERGER", "MERGER"):
+        return False
+    ex_date = str(notice_op.get("ex_date") or "")
+    purpose_text = str(notice_op.get("purpose_text") or "")
+
+    op_iid = notice_op.get("instrument_id")
+    if op_iid is None and notice_op.get("isin"):
+        irow = conn.execute(
+            "SELECT id FROM instruments WHERE upper(isin) = ?",
+            (str(notice_op["isin"]).upper(),),
+        ).fetchone()
+        if irow is not None:
+            op_iid = int(irow["id"])
+    if op_iid is None:
+        return False
+    canon_id = canonical_instrument_id(conn, int(op_iid))
+    group_ids = instrument_group_ids(conn, canon_id) or (canon_id,)
+    ph = ",".join("?" for _ in group_ids)
+    live_rows = conn.execute(
+        f"""
+        SELECT ca.new_instrument_id, ca.detail, i.isin AS target_isin, i.name AS target_name
+        FROM corporate_actions ca
+        LEFT JOIN instruments i ON i.id = ca.new_instrument_id
+        WHERE ca.retired_at IS NULL
+          AND ca.action_kind = ?
+          AND ca.ex_date = ?
+          AND ca.instrument_id IN ({ph})
+        """,
+        (nkind, ex_date, *group_ids),
+    ).fetchall()
+    if not live_rows:
+        return False
+
+    for lr in live_rows:
+        detail = json.loads(lr["detail"] or "{}")
+        t_isin = str(lr["target_isin"] or detail.get("new_isin") or "") or None
+        t_name = str(lr["target_name"] or detail.get("new_name") or "") or None
+        if _notice_matches_target_company(purpose_text, t_isin, t_name):
+            return True
+
+    # If there are multiple distinct feed notices on the same (instrument, ex_date, category),
+    # do NOT suppress an unmatched notice solely by date and source instrument.
+    isin_vals = [
+        str(r["isin"]).upper()
+        for r in conn.execute(
+            f"SELECT isin FROM instruments WHERE id IN ({ph}) AND isin IS NOT NULL",
+            tuple(group_ids),
+        )
+    ]
+    if isin_vals:
+        iph = ",".join("?" for _ in isin_vals)
+        distinct_feed_cnt = int(
+            conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT upper(trim(raw_purpose)))
+                FROM corporate_action_feed
+                WHERE upper(isin) IN ({iph}) AND ex_date = ? AND event_category = ?
+                """,
+                (*isin_vals, ex_date, nkind.lower()),
+            ).fetchone()[0]
+        )
+        if distinct_feed_cnt > 1:
+            return False
+    return True
+
+
 def resolve_pending_notices_for_action(
     conn: sqlite3.Connection,
     *,
     instrument_id: int,
     action_kind: str,
     ex_date: str,
+    new_instrument_id: int | None = None,
+    new_isin: str | None = None,
+    new_name: str | None = None,
 ) -> int:
     """Resolve matching pending `corporate_action_notice` items once the action is recorded."""
     from chavanni.core.ledger.isin_history import canonical_instrument_id
@@ -331,8 +436,7 @@ def resolve_pending_notices_for_action(
     rows = conn.execute(
         "SELECT id, payload_json FROM review_items WHERE kind = 'change_set' AND state = 'pending'"
     ).fetchall()
-    now = datetime.now(UTC).isoformat()
-    resolved = 0
+    candidates: list[tuple[int, str]] = []
     for row in rows:
         payload = json.loads(row["payload_json"])
         ops = payload.get("operations") or []
@@ -356,13 +460,41 @@ def resolve_pending_notices_for_action(
             continue
         if canonical_instrument_id(conn, int(op_iid)) != canon_id:
             continue
+        candidates.append((int(row["id"]), str(op.get("purpose_text") or "")))
+
+    if not candidates:
+        return 0
+
+    target_isin = new_isin
+    target_name = new_name
+    if new_instrument_id is not None and (not target_isin or not target_name):
+        trow = conn.execute(
+            "SELECT isin, name FROM instruments WHERE id = ?", (int(new_instrument_id),)
+        ).fetchone()
+        if trow is not None:
+            target_isin = target_isin or (str(trow["isin"]) if trow["isin"] else None)
+            target_name = target_name or (str(trow["name"]) if trow["name"] else None)
+
+    if len(candidates) == 1:
+        to_resolve = [candidates[0][0]]
+    else:
+        # Multiple distinct same-day notices: resolve ONLY those matching this target company!
+        to_resolve = [
+            rid
+            for rid, purpose_text in candidates
+            if _notice_matches_target_company(purpose_text, target_isin, target_name)
+        ]
+
+    now = datetime.now(UTC).isoformat()
+    resolved = 0
+    for rid in to_resolve:
         conn.execute(
             """
             UPDATE review_items
             SET state = 'rejected', error = ?, updated_at = ?, resolved_at = ?
             WHERE id = ? AND state = 'pending'
             """,
-            (f"Resolved: {kind_upper.lower()} recorded in ledger", now, now, int(row["id"])),
+            (f"Resolved: {kind_upper.lower()} recorded in ledger", now, now, rid),
         )
         resolved += 1
     return resolved
@@ -445,10 +577,13 @@ def enqueue_change_set(
         sub_fps = {str(opt["ops_fingerprint"]) for opt in options}
 
         # If any option is already completely recorded in the live DB, suppress re-queueing
-        # (works for both single-option and inferred multi-option owner-choice proposals!).
-        if not needs_details and any(
-            all_ops_already_recorded(conn, opt["operations"]) for opt in options
-        ):
+        # (works for single-option, inferred multi-option choices, AND matching recorded demergers/mergers!).
+        already_recorded = (
+            _notice_already_recorded(conn, norm_ops[0])
+            if needs_details
+            else any(all_ops_already_recorded(conn, opt["operations"]) for opt in options)
+        )
+        if already_recorded:
             sub_cur = conn.execute(
                 """
                 INSERT INTO review_submissions (
@@ -630,15 +765,33 @@ def enqueue_change_set(
 
         # Check ALL matching rejected items: suppress re-queueing for both single-option AND
         # multi-option submissions when the submitted option fingerprint set is a subset of the
-        # rejected item's option fingerprints!
-        rejected_rows = conn.execute(
-            """
-            SELECT * FROM review_items
-            WHERE kind = 'change_set' AND dedup_key = ? AND state = 'rejected'
-            ORDER BY id DESC
-            """,
-            (dedup_key,),
-        ).fetchall()
+        # rejected item's option fingerprints (including rejected multi-option items whose primary
+        # dedup_key differed from a subsequent single-option or reordered multi-option submission!).
+        rejected_rows = list(
+            conn.execute(
+                """
+                SELECT * FROM review_items
+                WHERE kind = 'change_set' AND dedup_key = ? AND state = 'rejected'
+                ORDER BY id DESC
+                """,
+                (dedup_key,),
+            ).fetchall()
+        )
+        if not needs_details:
+            seen_rej_ids = {int(r["id"]) for r in rejected_rows}
+            extra_rej = conn.execute(
+                """
+                SELECT * FROM review_items
+                WHERE kind = 'change_set' AND state = 'rejected' AND dedup_key IS NOT NULL
+                ORDER BY id DESC
+                """
+            ).fetchall()
+            for cand in extra_rej:
+                if int(cand["id"]) in seen_rej_ids:
+                    continue
+                cand_payload = json.loads(cand["payload_json"])
+                if len(cand_payload.get("options") or []) > 1:
+                    rejected_rows.append(cand)
         for rejected_row in rejected_rows:
             rej_payload = json.loads(rejected_row["payload_json"])
             rej_fps = {
@@ -1431,6 +1584,9 @@ def approve_review_item(
                         instrument_id=int(op_iid),
                         action_kind=str(op["action_kind"]),
                         ex_date=str(op["ex_date"]),
+                        new_instrument_id=op.get("new_instrument_id"),
+                        new_isin=op.get("new_isin"),
+                        new_name=op.get("new_name"),
                     )
             applied_result["selected_option_id"] = chosen["id"]
 

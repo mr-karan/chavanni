@@ -8,6 +8,7 @@ from typing import Any
 
 from chavanni.core.clock import today_ist
 from chavanni.core.feeds.bse_bhavcopy import held_equity_instruments, latest_nse_isin_membership
+from chavanni.core.feeds.corporate_actions_sync import latest_nse_ca_ok
 from chavanni.core.jobs import latest_feed_data_date
 
 
@@ -44,6 +45,13 @@ def corporate_action_coverage(
                 bse_price_only_count += 1
     else:
         uncovered_count = len(held)
+
+    # For PAN-limited callers who hold no BSE-only shares, preserve NSE's successful daily
+    # coverage date even if another PAN's conditional BSE sync failed.
+    if allowed_pans is not None and bse_price_only_count == 0:
+        nse_ok_date, _ = latest_nse_ca_ok(conn)
+        if nse_ok_date is not None and (checked_through is None or nse_ok_date > checked_through):
+            checked_through = nse_ok_date
 
     total_shares_checked = nse_official_count + bse_price_only_count if checked_through else 0
 

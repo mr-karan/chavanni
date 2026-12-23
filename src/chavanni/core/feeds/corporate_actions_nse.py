@@ -421,13 +421,16 @@ def _resolve_and_store_bc_rows(
             }
             if deduped_series:
                 detail["deduped_series"] = deduped_series
+            # Only store bhavcopy prices on the actual ex-date so pre-ex announcement days
+            # (~1.0x price ratio) are never mistaken for ex-date price evidence.
+            is_ex_day = trade_date == primary_row.ex_date
             prev_close_str = (
                 str(bhav_match.prev_close)
-                if bhav_match is not None and bhav_match.prev_close is not None
+                if is_ex_day and bhav_match is not None and bhav_match.prev_close is not None
                 else None
             )
             close_price_str = (
-                str(bhav_match.close_price) if bhav_match is not None else None
+                str(bhav_match.close_price) if is_ex_day and bhav_match is not None else None
             )
             conn.execute(
                 """
@@ -454,8 +457,20 @@ def _resolve_and_store_bc_rows(
                     event_category = excluded.event_category,
                     prev_close = COALESCE(excluded.prev_close, corporate_action_feed.prev_close),
                     close_price = COALESCE(excluded.close_price, corporate_action_feed.close_price),
-                    source_file = excluded.source_file,
-                    source_url = excluded.source_url,
+                    source_file = CASE
+                        WHEN (excluded.record_date IS NOT NULL AND excluded.record_date IS NOT corporate_action_feed.record_date)
+                          OR (excluded.prev_close IS NOT NULL AND excluded.prev_close IS NOT corporate_action_feed.prev_close)
+                          OR (excluded.close_price IS NOT NULL AND excluded.close_price IS NOT corporate_action_feed.close_price)
+                        THEN excluded.source_file
+                        ELSE corporate_action_feed.source_file
+                    END,
+                    source_url = CASE
+                        WHEN (excluded.record_date IS NOT NULL AND excluded.record_date IS NOT corporate_action_feed.record_date)
+                          OR (excluded.prev_close IS NOT NULL AND excluded.prev_close IS NOT corporate_action_feed.prev_close)
+                          OR (excluded.close_price IS NOT NULL AND excluded.close_price IS NOT corporate_action_feed.close_price)
+                        THEN excluded.source_url
+                        ELSE corporate_action_feed.source_url
+                    END,
                     fetched_at = excluded.fetched_at,
                     detail_json = excluded.detail_json
                 """,
@@ -603,24 +618,16 @@ def sync_nse_corporate_actions(
                 f"days of {target_date.isoformat()}."
             )
 
-        # Fetch bundle-date bhavcopy for exact (symbol, series) -> ISIN matching + membership.
-        latest_bhav, bhav_err = _fetch_bundle_bhavcopy(client, latest_date)
-        latest_res = ingest_nse_pr_zip_bytes(
-            conn,
-            trade_date=latest_date,
-            pr_zip_bytes=latest_zip,
-            bhavcopy_rows=latest_bhav,
-            source_url=latest_url,
-        )
-
-        # Gap-fill recent weekdays strictly BEFORE latest_date (oldest-first for ISIN transitions).
+        # Gap-fill recent weekdays strictly BEFORE latest_date FIRST (strictly oldest-first),
+        # then ingest latest_date LAST so prior_feed ISIN-transition detection on ex_date sees
+        # ex_date - 1 before ex_date!
         no_data = _load_date_set(conn, NO_DATA_DAYS_KEY)
         covered = _load_date_set(conn, COVERED_DAYS_KEY)
         added_no_data: set[str] = set()
         added_covered: set[str] = {latest_date.isoformat()}
         gaps_filled: list[str] = []
         gap_errors: list[str] = []
-        total_rows_upserted = int(latest_res["rows_upserted"])
+        total_rows_upserted = 0
 
         window_start = latest_date - timedelta(days=gap_fill_days)
         d = window_start
@@ -656,6 +663,17 @@ def sync_nse_corporate_actions(
                 gaps_filled.append(key)
             except ValueError as exc:
                 gap_errors.append(f"{key}: {exc}")
+
+        # Ingest latest_date last (after all prior gap days) so ISIN transitions resolve cleanly.
+        latest_bhav, bhav_err = _fetch_bundle_bhavcopy(client, latest_date)
+        latest_res = ingest_nse_pr_zip_bytes(
+            conn,
+            trade_date=latest_date,
+            pr_zip_bytes=latest_zip,
+            bhavcopy_rows=latest_bhav,
+            source_url=latest_url,
+        )
+        total_rows_upserted += int(latest_res["rows_upserted"])
 
         prune_before = (latest_date - timedelta(days=max(gap_fill_days, 366))).isoformat()
         _save_date_set(conn, NO_DATA_DAYS_KEY, added_no_data, prune_before=prune_before)

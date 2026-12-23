@@ -680,15 +680,21 @@ def run_job(config: Config, job_name: str) -> JobResult:
                     conn.rollback()
                 finished_at = datetime.now(UTC).isoformat()
                 err_msg = f"{type(exc).__name__}: {exc}"
+                partial_summary = getattr(exc, "partial_summary", None)
                 try:
                     with write_tx(conn):
                         conn.execute(
                             """
                             UPDATE job_runs
-                            SET status = 'failed', finished_at = ?, error = ?
+                            SET status = 'failed', finished_at = ?, error = ?, summary = COALESCE(?, summary)
                             WHERE id = ?
                             """,
-                            (finished_at, err_msg, run_id),
+                            (
+                                finished_at,
+                                err_msg,
+                                json.dumps(partial_summary) if isinstance(partial_summary, dict) else None,
+                                run_id,
+                            ),
                         )
                 except Exception:
                     pass
@@ -761,15 +767,21 @@ def run_corporate_actions_backfill_job(
                     conn.rollback()
                 finished_at = datetime.now(UTC).isoformat()
                 err_msg = f"{type(exc).__name__}: {exc}"
+                partial_summary = getattr(exc, "partial_summary", None)
                 try:
                     with write_tx(conn):
                         conn.execute(
                             """
                             UPDATE job_runs
-                            SET status = 'failed', finished_at = ?, error = ?
+                            SET status = 'failed', finished_at = ?, error = ?, summary = COALESCE(?, summary)
                             WHERE id = ?
                             """,
-                            (finished_at, err_msg, run_id),
+                            (
+                                finished_at,
+                                err_msg,
+                                json.dumps(partial_summary) if isinstance(partial_summary, dict) else None,
+                                run_id,
+                            ),
                         )
                 except Exception:
                     pass

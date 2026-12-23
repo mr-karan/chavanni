@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
 
+from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.bse_bhavcopy import sync_bse_bhavcopy
 from chavanni.core.feeds.corporate_actions_nse import (
     MAX_BACKFILL_SPAN_DAYS,
@@ -17,6 +19,53 @@ from chavanni.core.feeds.corporate_actions_nse import (
 
 SYNC_CORPORATE_ACTIONS_ENABLED_KEY = "sched_sync_corporate_actions_enabled"
 BUILTIN_CA_PROPOSER_ENABLED_KEY = "builtin_ca_proposer_enabled"
+NSE_CA_LAST_OK_KEY = "feed_state_nse_ca_last_ok"
+
+
+class CorporateActionsPartialFailure(RuntimeError):
+    """Raised when one exchange or the proposer fails while preserving structured partial summary."""
+
+    def __init__(self, message: str, *, partial_summary: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.partial_summary = partial_summary
+
+
+def _record_nse_last_ok(conn: sqlite3.Connection, data_date: str) -> None:
+    now = datetime.now(UTC).isoformat()
+    payload = json.dumps({"data_date": data_date, "checked_at": now})
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (NSE_CA_LAST_OK_KEY, payload, now),
+        )
+
+
+def latest_nse_ca_ok(conn: sqlite3.Connection) -> tuple[date | None, str | None]:
+    """Return `(data_date, checked_at)` of the latest successful NSE corporate-action sync."""
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (NSE_CA_LAST_OK_KEY,)
+    ).fetchone()
+    if row is None or not row["value"]:
+        return None, None
+    try:
+        parsed = json.loads(str(row["value"]))
+    except ValueError:
+        return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+    raw_d = parsed.get("data_date")
+    d: date | None = None
+    if isinstance(raw_d, str) and raw_d:
+        try:
+            d = date.fromisoformat(raw_d[:10])
+        except ValueError:
+            d = None
+    checked_at = str(parsed["checked_at"]) if parsed.get("checked_at") else None
+    return d, checked_at
 
 
 def corporate_actions_sync_enabled(conn: sqlite3.Connection) -> bool:
@@ -55,6 +104,8 @@ def sync_corporate_actions_data(
     nse_error: str | None = None
     try:
         nse_result = sync_nse_corporate_actions(conn, http=http, as_of=as_of)
+        if nse_result and nse_result.get("data_date"):
+            _record_nse_last_ok(conn, str(nse_result["data_date"]))
     except Exception as exc:
         nse_error = f"{type(exc).__name__}: {exc}"
 
@@ -85,10 +136,9 @@ def sync_corporate_actions_data(
             "reason": "Built-in corporate-action proposer is off in Settings -> Extensions.",
         }
 
-    data_date: str | None = None
-    if nse_result and nse_result.get("data_date"):
-        data_date = str(nse_result["data_date"])
-    elif bse_result and bse_result.get("data_date"):
+    nse_data_date = str(nse_result["data_date"]) if nse_result and nse_result.get("data_date") else None
+    data_date: str | None = nse_data_date
+    if data_date is None and bse_result and bse_result.get("data_date"):
         data_date = str(bse_result["data_date"])
 
     errors: list[str] = []
@@ -99,16 +149,23 @@ def sync_corporate_actions_data(
     if proposer_error:
         errors.append(f"Built-in proposer failed: {proposer_error}")
 
-    if errors:
-        raise RuntimeError("; ".join(errors))
-
-    return {
+    summary_payload: dict[str, Any] = {
         "skipped": False,
         "data_date": data_date,
+        "nse_ok": nse_error is None,
+        "nse_data_date": nse_data_date,
+        "nse_error": nse_error,
+        "bse_error": bse_error,
+        "proposer_error": proposer_error,
         "nse": nse_result,
         "bse": bse_result,
         "proposer": proposer_result,
     }
+
+    if errors:
+        raise CorporateActionsPartialFailure("; ".join(errors), partial_summary=summary_payload)
+
+    return summary_payload
 
 
 def run_corporate_actions_backfill(

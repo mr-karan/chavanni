@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import json
 import logging
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable
@@ -274,23 +275,32 @@ def _restricted_allowed_pans(conn: sqlite3.Connection) -> set[str] | None:
     }
 
 
+_CA_ERROR_CLAUSE_SPLIT_RE = re.compile(
+    r";\s*(?=(?:NSE download failed|BSE download failed|Built-in proposer failed):)"
+)
+
+
 def _scrub_restricted_ca_error(error_text: str | None) -> str | None:
     """Remove conditional BSE / household proposer clauses from corporate-action errors."""
     if not error_text:
         return None
-    parts = [p.strip() for p in str(error_text).split(";") if p.strip()]
+    text = str(error_text).strip()
+    # Strip outer exception class prefix if present (e.g. "CorporateActionsPartialFailure: ...").
+    body = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*:\s*", "", text)
+    clauses = [c.strip() for c in _CA_ERROR_CLAUSE_SPLIT_RE.split(body) if c.strip()]
     kept = [
-        p
-        for p in parts
-        if "bse" not in p.lower() and "proposer" not in p.lower()
+        c
+        for c in clauses
+        if not c.startswith("BSE download failed:")
+        and not c.startswith("Built-in proposer failed:")
     ]
     return "; ".join(kept) if kept else None
 
 
 def _scrub_ca_summary_dict(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
-    out.pop("bse", None)
-    out.pop("proposer", None)
+    for k in ("bse", "proposer", "bse_error", "proposer_error", "nse_ok", "nse_data_date", "nse_error"):
+        out.pop(k, None)
     if "error" in out and isinstance(out["error"], str):
         scrubbed = _scrub_restricted_ca_error(out["error"])
         if scrubbed is None:
@@ -301,46 +311,89 @@ def _scrub_ca_summary_dict(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scrub_restricted_job_row(
-    job_name: str, summary_raw: Any, error_raw: Any
-) -> tuple[Any, Any]:
-    """Ensure PAN-limited tokens never see another PAN's conditional BSE counts or errors."""
+    job_name: str, summary_raw: Any, error_raw: Any, status_raw: Any = None
+) -> tuple[Any, Any, Any]:
+    """Ensure PAN-limited tokens never see another PAN's conditional BSE counts, status, or errors."""
     if job_name == "propose-corporate-actions":
-        return json.dumps({"scoped": True}), None
+        return json.dumps({"scoped": True}), None, "ok" if status_raw == "failed" else status_raw
     if job_name not in ("sync-corporate-actions", "sync-all"):
-        return summary_raw, error_raw
-    new_summary = summary_raw
+        return summary_raw, error_raw, status_raw
+
+    parsed: dict[str, Any] | None = None
     if isinstance(summary_raw, str) and summary_raw.strip():
         try:
-            parsed = json.loads(summary_raw)
+            loaded = json.loads(summary_raw)
+            if isinstance(loaded, dict):
+                parsed = loaded
         except ValueError:
             parsed = None
-        if isinstance(parsed, dict):
-            if job_name == "sync-corporate-actions":
-                new_summary = json.dumps(_scrub_ca_summary_dict(parsed))
-            elif job_name == "sync-all" and isinstance(parsed.get("sync_corporate_actions"), dict):
-                copy = dict(parsed)
-                copy["sync_corporate_actions"] = _scrub_ca_summary_dict(
-                    copy["sync_corporate_actions"]
-                )
-                new_summary = json.dumps(copy)
+
+    new_summary = summary_raw
     new_error = error_raw
-    if job_name == "sync-corporate-actions" and isinstance(error_raw, str):
-        new_error = _scrub_restricted_ca_error(error_raw)
-    return new_summary, new_error
+    new_status = status_raw
+
+    if job_name == "sync-corporate-actions":
+        if parsed is not None:
+            if "nse_ok" in parsed:
+                if parsed.get("nse_ok"):
+                    new_status = "ok"
+                    new_error = None
+                else:
+                    nse_err = parsed.get("nse_error")
+                    new_error = f"NSE download failed: {nse_err}" if nse_err else _scrub_restricted_ca_error(error_raw)
+            else:
+                scrubbed = _scrub_restricted_ca_error(error_raw) if isinstance(error_raw, str) else error_raw
+                new_error = scrubbed
+                if status_raw == "failed" and scrubbed is None:
+                    new_status = "ok"
+            clean_dict = _scrub_ca_summary_dict(parsed)
+            if parsed.get("nse_data_date") and not clean_dict.get("data_date"):
+                clean_dict["data_date"] = parsed["nse_data_date"]
+            new_summary = json.dumps(clean_dict)
+        elif isinstance(error_raw, str):
+            new_error = _scrub_restricted_ca_error(error_raw)
+            if status_raw == "failed" and new_error is None:
+                new_status = "ok"
+    elif job_name == "sync-all" and parsed is not None:
+        if isinstance(parsed.get("sync_corporate_actions"), dict):
+            copy = dict(parsed)
+            copy["sync_corporate_actions"] = _scrub_ca_summary_dict(
+                copy["sync_corporate_actions"]
+            )
+            new_summary = json.dumps(copy)
+
+    return new_summary, new_error, new_status
 
 
-def _scrub_restricted_data_health(payload: dict[str, Any]) -> None:
-    """Scrub conditional BSE / proposer errors from Data Health for PAN-limited tokens."""
+def _scrub_restricted_data_health(
+    payload: dict[str, Any], conn: sqlite3.Connection, *, today: date
+) -> None:
+    """Scrub conditional BSE / proposer errors from Data Health and recompute summary counts."""
+    from chavanni.core.feeds.corporate_actions_sync import latest_nse_ca_ok
+
+    nse_ok_date, nse_ok_at = latest_nse_ca_ok(conn)
+    ca_feed_stale = False
     feeds = payload.get("feeds")
     if isinstance(feeds, list):
         for f in feeds:
             if isinstance(f, dict) and f.get("job_name") == "sync-corporate-actions":
                 err = f.get("last_error")
-                if isinstance(err, str):
-                    scrubbed = _scrub_restricted_ca_error(err)
-                    f["last_error"] = scrubbed
-                    if scrubbed is None and f.get("last_run_status") == "failed":
-                        f["last_run_status"] = "ok" if f.get("last_success_at") else None
+                scrubbed = _scrub_restricted_ca_error(err) if isinstance(err, str) else err
+                f["last_error"] = scrubbed
+                if nse_ok_date is not None and (
+                    f.get("data_date") is None or nse_ok_date.isoformat() > str(f.get("data_date"))
+                ):
+                    f["data_date"] = nse_ok_date.isoformat()
+                    age = (today - nse_ok_date).days
+                    f["age_days"] = age
+                    limit = int(f.get("limit_days") or 4)
+                    f["stale"] = age > limit
+                    if nse_ok_at:
+                        f["last_success_at"] = nse_ok_at
+                if scrubbed is None and f.get("last_run_status") == "failed":
+                    f["last_run_status"] = "ok" if (f.get("last_success_at") or nse_ok_at) else None
+                ca_feed_stale = bool(f.get("stale", False))
+
     items = payload.get("items")
     if isinstance(items, list):
         kept_items = []
@@ -350,8 +403,19 @@ def _scrub_restricted_data_health(payload: dict[str, Any]) -> None:
                 if scrubbed is None:
                     continue
                 it = {**it, "detail": scrubbed}
+            elif (
+                isinstance(it, dict)
+                and it.get("key") == "feed_stale:sync-corporate-actions"
+                and not ca_feed_stale
+            ):
+                continue
             kept_items.append(it)
         payload["items"] = kept_items
+        summary = payload.get("summary")
+        if isinstance(summary, dict):
+            attention_count = len(kept_items)
+            summary["attention_count"] = attention_count
+            summary["all_clear"] = bool(not payload.get("empty") and attention_count == 0)
 
 
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "nps", "fixed_gold"]
@@ -1375,7 +1439,7 @@ def create_mcp_server(
             if eff_pan is None and ledger.memo.get(_RESTRICTED_KEY):
                 payload["scope"] = _family_scope(ledger)
             if ledger.memo.get(_RESTRICTED_KEY):
-                _scrub_restricted_data_health(payload)
+                _scrub_restricted_data_health(payload, conn, today=eff_date)
             return payload
         finally:
             conn.close()
@@ -1923,10 +1987,11 @@ def create_mcp_server(
         for r in rows:
             item = dict(r)
             if restricted:
-                item["summary"], item["error"] = _scrub_restricted_job_row(
+                item["summary"], item["error"], item["status"] = _scrub_restricted_job_row(
                     str(item.get("job_name") or ""),
                     item.get("summary"),
                     item.get("error"),
+                    item.get("status"),
                 )
             out.append(item)
         return out
@@ -2008,11 +2073,23 @@ def create_mcp_server(
             check = latest_feed_check(conn, "sync-corporate-actions")
             err_text = run.error
             status_text = run.status
-            if restricted and err_text:
-                scrubbed_err = _scrub_restricted_ca_error(err_text)
-                if scrubbed_err is None:
-                    status_text = "ok" if check.last_checked_at else None
-                err_text = scrubbed_err
+            data_date_str = check.data_date.isoformat() if check.data_date else None
+            last_success_at = check.last_checked_at
+            if restricted:
+                from chavanni.core.feeds.corporate_actions_sync import latest_nse_ca_ok
+
+                nse_ok_date, nse_ok_at = latest_nse_ca_ok(conn)
+                if nse_ok_date is not None and (
+                    data_date_str is None or nse_ok_date.isoformat() > data_date_str
+                ):
+                    data_date_str = nse_ok_date.isoformat()
+                    if nse_ok_at:
+                        last_success_at = nse_ok_at
+                if err_text:
+                    scrubbed_err = _scrub_restricted_ca_error(err_text)
+                    if scrubbed_err is None:
+                        status_text = "ok" if (last_success_at or nse_ok_at) else None
+                    err_text = scrubbed_err
             return {
                 "rows": visible[:safe_limit],
                 "total_count": len(visible),
@@ -2022,8 +2099,8 @@ def create_mcp_server(
                     "last_run_at": run.last_run_at,
                     "status": status_text,
                     "error": err_text,
-                    "last_success_at": check.last_checked_at,
-                    "data_date": check.data_date.isoformat() if check.data_date else None,
+                    "last_success_at": last_success_at,
+                    "data_date": data_date_str,
                 },
             }
         finally:

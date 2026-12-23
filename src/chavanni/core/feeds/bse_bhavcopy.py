@@ -544,11 +544,13 @@ def sync_bse_bhavcopy(
             str(r["as_of"])
             for r in conn.execute(
                 f"""
-                SELECT DISTINCT as_of FROM prices
+                SELECT as_of FROM prices
                 WHERE source = 'bse_bhavcopy' AND as_of >= ? AND as_of < ?
                   AND instrument_id IN ({ph})
+                GROUP BY as_of
+                HAVING COUNT(DISTINCT instrument_id) = ?
                 """,
-                [window_start.isoformat(), latest_date.isoformat(), *held_ids],
+                [window_start.isoformat(), latest_date.isoformat(), *held_ids, len(held_ids)],
             )
         }
 

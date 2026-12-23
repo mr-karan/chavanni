@@ -200,3 +200,78 @@ def test_backfill_does_not_overwrite_daily_data_date(tmp_path: Path) -> None:
         assert bf["rows_upserted"] == 1
     finally:
         conn.close()
+
+
+def test_non_ex_date_bhavcopy_prices_not_stored_and_oldest_first_gap_fill_detects_isin_transition(
+    tmp_path: Path,
+) -> None:
+    conn = _db(tmp_path)
+    try:
+        # Day 1 (ex_date - 1 = 2026-12-21): pre-ex announcement with old ISIN and normal ~1.0x price.
+        pr_21 = _make_pr_zip(
+            "bc211226.csv",
+            "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,SPLITCO,2026-12-22,2026-12-22,FVSPLT FRM RS 10 TO RS 2\n",
+        )
+        bhav_21 = _make_bhav_zip(
+            "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
+            "2026-12-21,SPLITCO,EQ,INE555A01011,1000,995\n"
+        )
+        # Day 2 (latest_date = ex_date = 2026-12-22): new ISIN with 5:1 split price.
+        pr_22 = _make_pr_zip(
+            "bc221226.csv",
+            "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,SPLITCO,2026-12-22,2026-12-22,FVSPLT FRM RS 10 TO RS 2\n",
+        )
+        bhav_22 = _make_bhav_zip(
+            "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
+            "2026-12-22,SPLITCO,EQ,INE555A01029,200,1000\n"
+        )
+
+        # First verify non-ex-date ingestion alone leaves prev_close/close_price NULL!
+        ingest_nse_pr_zip_bytes(
+            conn,
+            trade_date=date(2026, 12, 18),
+            pr_zip_bytes=_make_pr_zip(
+                "bc181226.csv",
+                "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,PREEX,2026-12-22,2026-12-22,FVSPLT FRM RS 10 TO RS 2\n",
+            ),
+            bhavcopy_rows=[
+                BhavcopyRow(date(2026, 12, 18), "PREEX", "EQ", "INE444A01011", Decimal("990"), Decimal("1000"))
+            ],
+        )
+        pre_row = conn.execute(
+            "SELECT prev_close, close_price FROM corporate_action_feed WHERE symbol = 'PREEX'"
+        ).fetchone()
+        assert pre_row["prev_close"] is None and pre_row["close_price"] is None
+
+        # Now run sync_nse_corporate_actions with both 2026-12-21 and 2026-12-22 available:
+        # Oldest-first gap-fill ingests 2026-12-21 BEFORE 2026-12-22, so 2026-12-22 detects
+        # the ISIN transition INE555A01011 -> INE555A01029 in one sync!
+        def handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if "PR211226.zip" in u:
+                return httpx.Response(200, content=pr_21)
+            if "20261221" in u:
+                return httpx.Response(200, content=bhav_21)
+            if "PR221226.zip" in u:
+                return httpx.Response(200, content=pr_22)
+            if "20261222" in u:
+                return httpx.Response(200, content=bhav_22)
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        res = sync_nse_corporate_actions(conn, client, as_of=date(2026, 12, 22), gap_fill_days=3)
+        assert res["data_date"] == "2026-12-22"
+
+        trans_row = conn.execute(
+            """
+            SELECT isin, new_isin, prev_close, close_price FROM corporate_action_feed
+            WHERE symbol = 'SPLITCO' AND new_isin IS NOT NULL
+            """
+        ).fetchone()
+        assert trans_row is not None
+        assert trans_row["isin"] == "INE555A01011"
+        assert trans_row["new_isin"] == "INE555A01029"
+        assert trans_row["prev_close"] == "1000"
+        assert trans_row["close_price"] == "200"
+    finally:
+        conn.close()

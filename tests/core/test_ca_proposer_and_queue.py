@@ -203,6 +203,7 @@ def test_proposer_manual_holdings_price_warning_needs_details_and_toggle(tmp_pat
             conn,
             symbol="RELIANCE",
             isin="INE002A01018",
+            trade_date="2026-12-20",
             ex_date="2026-12-20",
             raw_purpose="FVSPLT FRM RS 10 TO RS 2",
             event_category="split",
@@ -523,3 +524,317 @@ def test_mcp_get_corporate_action_feed_and_pan_bse_isolation(tmp_path: Path) -> 
             assert "HTTP 403" not in r_jobs.text
     finally:
         conn.close()
+
+
+def test_format_reconcile_ratio_hint_preserves_integer_trailing_zeros() -> None:
+    from chavanni.core.feeds.ca_ratios import format_reconcile_ratio_hint, match_clean_unit_ratio
+
+    for rep, cmp_, expected_pair in (
+        (Decimal("100"), Decimal("20"), "(100 vs 20)"),
+        (Decimal("100.50"), Decimal("20.10"), "(100.5 vs 20.1)"),
+        (Decimal("1000"), Decimal("200"), "(1000 vs 200)"),
+    ):
+        m = match_clean_unit_ratio(rep, cmp_)
+        assert m is not None
+        hint = format_reconcile_ratio_hint(rep, cmp_, m)
+        assert expected_pair in hint, hint
+
+
+def test_day2_nse_bc_relisting_no_retry_conflict_and_no_preview_churn(tmp_path: Path) -> None:
+    import io
+    import zipfile
+
+    from chavanni.core.feeds.corporate_actions_nse import ingest_nse_pr_zip_bytes
+
+    def _pr_zip(name: str, csv_text: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(name, csv_text.encode("utf-8"))
+        return buf.getvalue()
+
+    cfg, conn = _setup(tmp_path)
+    try:
+        _add_holding(conn, isin="INE009A01021", symbol="INFY", qty="10")
+        csv_text = "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,INFY,2026-12-22,2026-12-22,BONUS 1:1\n"
+        bhav = [BhavcopyRow(date(2026, 12, 20), "INFY", "EQ", "INE009A01021", Decimal("1500"), Decimal("1490"))]
+
+        # Day 1 ingestion + proposer + owner preview
+        ingest_nse_pr_zip_bytes(conn, trade_date=date(2026, 12, 20), pr_zip_bytes=_pr_zip("bc201226.csv", csv_text), bhavcopy_rows=bhav)
+        run_corporate_action_proposer(conn, as_of=date(2026, 12, 22))
+        items = list_review_items(conn, state="pending")["items"]
+        assert len(items) == 1
+        item_id = items[0]["id"]
+        prev = preview_review_item(conn, cfg, item_id, as_of=date(2026, 12, 22))
+
+        # Day 2 re-listing (different PR filename/URL, unchanged action): must NOT crash or churn!
+        ingest_nse_pr_zip_bytes(conn, trade_date=date(2026, 12, 21), pr_zip_bytes=_pr_zip("bc211226.csv", csv_text), bhavcopy_rows=bhav)
+        run_corporate_action_proposer(conn, as_of=date(2026, 12, 22))
+        detail = get_review_item(conn, item_id)
+        assert detail["source_count"] == 1
+        assert detail["preview_revision"] == prev["preview_revision"]
+        # Zero false price-mismatch warning from pre-ex day bhavcopy!
+        assert detail["proposal_warnings"] == []
+    finally:
+        conn.close()
+
+
+def test_multi_option_rejection_suppresses_single_option_and_reordered_resubmission(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _add_holding(conn, isin="INE111C01011", symbol="BSETEST", qty="10")
+        split_op = {"action_kind": "SPLIT", "isin": "INE111C01011", "ex_date": "2026-12-21", "ratio_num": "2", "ratio_den": "1"}
+        bonus_op = {"action_kind": "BONUS", "isin": "INE111C01011", "ex_date": "2026-12-21", "ratio_num": "1", "ratio_den": "1"}
+
+        enqueue_change_set(
+            conn,
+            operations=[split_op],
+            choices=[
+                {"id": "split", "label": "Split 2:1", "operations": [split_op]},
+                {"id": "bonus", "label": "Bonus 1:1", "operations": [bonus_op]},
+            ],
+            producer="builtin:corporate_actions",
+            producer_label="Built-in",
+        )
+        item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+        reject_review_item(conn, item_id, reason="Neither")
+
+        # Subsequent single-option BONUS submission (different primary dedup_key!) must be suppressed!
+        enqueue_change_set(
+            conn,
+            operations=[bonus_op],
+            producer="mcp_token:5",
+            producer_label="External Agent",
+        )
+        # Reordered multi-option [BONUS, SPLIT] must ALSO be suppressed!
+        enqueue_change_set(
+            conn,
+            operations=[bonus_op],
+            choices=[
+                {"id": "b", "label": "Bonus 1:1", "operations": [bonus_op]},
+                {"id": "s", "label": "Split 2:1", "operations": [split_op]},
+            ],
+            producer="mcp_token:6",
+            producer_label="Another Agent",
+        )
+        assert list_review_items(conn, state="pending")["items"] == []
+    finally:
+        conn.close()
+
+
+def test_recorded_demerger_suppression_and_distinct_same_day_demerger_disambiguation(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _aid, iid = _add_holding(conn, isin="INE002A01018", symbol="PARENT", qty="10")
+        _insert_feed(
+            conn,
+            symbol="PARENT",
+            isin="INE002A01018",
+            ex_date="2026-12-22",
+            raw_purpose="DEMERGER OF ALPHA HOTELS",
+            event_category="demerger",
+        )
+        _insert_feed(
+            conn,
+            symbol="PARENT",
+            isin="INE002A01018",
+            ex_date="2026-12-22",
+            raw_purpose="DEMERGER OF BETA FINANCE",
+            event_category="demerger",
+        )
+        run_corporate_action_proposer(conn, as_of=date(2026, 12, 23))
+        pending = list_review_items(conn, state="pending")["items"]
+        assert len(pending) == 2
+
+        # Recording Alpha Hotels demerger resolves ONLY Alpha's notice; Beta's notice stays pending!
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=iid,
+                action_kind="DEMERGER",
+                ex_date="2026-12-22",
+                ratio_num="1",
+                ratio_den="1",
+                retained_cost_pct="80",
+                new_isin="INE888A01011",
+                new_name="Alpha Hotels Ltd",
+            ),
+        )
+        pending_after = list_review_items(conn, state="pending")["items"]
+        assert len(pending_after) == 1
+        beta_detail = get_review_item(conn, pending_after[0]["id"])
+        assert "BETA FINANCE" in beta_detail["options"][0]["operations"][0]["purpose_text"]
+
+        # Re-running proposer suppresses Alpha (already recorded) and keeps only Beta!
+        run_corporate_action_proposer(conn, as_of=date(2026, 12, 23))
+        assert len(list_review_items(conn, state="pending")["items"]) == 1
+    finally:
+        conn.close()
+
+
+def test_partially_recorded_compound_title_and_extra_day_change_cases(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        # 1. Partially recorded compound: SPLIT 5:1 already saved -> title only names Bonus 3:1
+        _aid, iid = _add_holding(conn, isin="INE323A01026", symbol="BOSCHLTD", qty="10", price="20000")
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=iid,
+                action_kind="SPLIT",
+                ex_date="2026-12-23",
+                ratio_num="5",
+                ratio_den="1",
+            ),
+        )
+        _insert_feed(
+            conn,
+            symbol="BOSCHLTD",
+            isin="INE323A01026",
+            ex_date="2026-12-23",
+            raw_purpose="BONUS 3:1 / FVSPLT FRM RS 10 TO RS 2",
+            event_category="split_and_bonus",
+        )
+        run_corporate_action_proposer(conn, as_of=date(2026, 12, 23))
+        items = list_review_items(conn, state="pending")["items"]
+        assert len(items) == 1
+        assert "Bonus 3:1" in items[0]["title"]
+        assert "Split" not in items[0]["title"]
+
+        # 2. Single BONUS 1:1 day change on ex-date (1000 -> 500 = 0%) and non-ex-date (500 -> 525 = +5%)
+        _aid2, iid_b = _add_holding(conn, isin="INE777A01011", symbol="BONCO", qty="10", price="1000")
+        create_action(
+            conn,
+            parse_draft(instrument_id=iid_b, action_kind="BONUS", ex_date="2026-12-22", ratio_num="1", ratio_den="1"),
+        )
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) VALUES (?, '2026-12-22', 'nse_bhavcopy', '500.00', '1000.00', 'INR')",
+                (iid_b,),
+            )
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) VALUES (?, '2026-12-23', 'nse_bhavcopy', '525.00', '500.00', 'INR')",
+                (iid_b,),
+            )
+        val_ex = next(h for h in compute_holdings(load_ledger(conn, as_of=date(2026, 12, 22))) if h.instrument_id == iid_b)
+        assert val_ex.day_change == Decimal("0")
+        assert val_ex.day_change_pct == Decimal("0")
+
+        val_next = next(h for h in compute_holdings(load_ledger(conn, as_of=date(2026, 12, 23))) if h.instrument_id == iid_b)
+        assert val_next.day_change == Decimal("500.00")
+        assert val_next.day_change_pct == Decimal("5")
+
+        # 3. Reverse consolidation 1:5 on ex-date (prev 20 -> close 100 = 0% day change!)
+        _aid3, iid_c = _add_holding(conn, isin="INE666A01011", symbol="CONSOL", qty="50", price="20")
+        create_action(
+            conn,
+            parse_draft(instrument_id=iid_c, action_kind="SPLIT", ex_date="2026-12-22", ratio_num="1", ratio_den="5"),
+        )
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) VALUES (?, '2026-12-22', 'nse_bhavcopy', '100.00', '20.00', 'INR')",
+                (iid_c,),
+            )
+        val_c = next(h for h in compute_holdings(load_ledger(conn, as_of=date(2026, 12, 22))) if h.instrument_id == iid_c)
+        assert val_c.units == Decimal("10")
+        assert val_c.day_change == Decimal("0")
+        assert val_c.day_change_pct == Decimal("0")
+    finally:
+        conn.close()
+
+
+def test_pan_a_mcp_responses_identical_with_or_without_pan_b_bse_failure(tmp_path: Path) -> None:
+    import io
+    import json
+    import zipfile
+
+    import httpx
+
+    from chavanni.core.feeds.corporate_actions_sync import CorporateActionsPartialFailure
+
+    def _run_world(root: Path, *, include_pan_b_bse: bool) -> dict[str, object]:
+        cfg, conn = _setup(root)
+        try:
+            _add_holding(conn, isin="INE009A01021", symbol="INFY", owner_pan="ABCDE1234F")
+            if include_pan_b_bse:
+                _add_holding(conn, isin="INE999B01015", symbol="BSEONLY", owner_pan="FGHIJ5678K")
+            set_app_settings(conn, {"sched_sync_corporate_actions_enabled": "true"})
+
+            buf_pr = io.BytesIO()
+            with zipfile.ZipFile(buf_pr, "w") as zf:
+                zf.writestr(
+                    "bc221226.csv",
+                    "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,INFY,2026-12-22,2026-12-22,BONUS 1:1\n",
+                )
+            buf_bhav = io.BytesIO()
+            with zipfile.ZipFile(buf_bhav, "w") as zf:
+                zf.writestr(
+                    "bhav.csv",
+                    "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
+                    "2026-12-22,INFY,EQ,INE009A01021,750,1500\n",
+                )
+
+            def handler(req: httpx.Request) -> httpx.Response:
+                u = str(req.url)
+                if "bseindia.com" in u:
+                    return httpx.Response(403)
+                if "PR221226.zip" in u:
+                    return httpx.Response(200, content=buf_pr.getvalue())
+                if "20261222" in u:
+                    return httpx.Response(200, content=buf_bhav.getvalue())
+                return httpx.Response(404)
+
+            client = httpx.Client(transport=httpx.MockTransport(handler))
+            try:
+                summary = sync_corporate_actions_data(conn, client, as_of=date(2026, 12, 22))
+                with write_tx(conn):
+                    conn.execute(
+                        "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES ('sync-corporate-actions', 'ok', '2026-12-22T14:00:00+00:00', '2026-12-22T14:00:05+00:00', ?)",
+                        (json.dumps(summary),),
+                    )
+            except CorporateActionsPartialFailure as exc:
+                with write_tx(conn):
+                    conn.execute(
+                        "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary, error) VALUES ('sync-corporate-actions', 'failed', '2026-12-22T14:00:00+00:00', '2026-12-22T14:00:05+00:00', ?, ?)",
+                        (json.dumps(exc.partial_summary), f"{type(exc).__name__}: {exc}"),
+                    )
+
+            pan_a_id = conn.execute("SELECT pan_id FROM pans WHERE pan = 'ABCDE1234F'").fetchone()["pan_id"]
+            _, _, tok_a = create_mcp_token(conn, "PAN A", allowed_pan_ids=[pan_a_id])
+
+            app = create_app(cfg)
+            with TestClient(app, base_url="https://localhost") as tc:
+                hdrs = {"Authorization": f"Bearer {tok_a}", "Accept": "application/json, text/event-stream"}
+
+                def _call_mcp(name: str, args: dict):
+                    resp = tc.post(
+                        "/mcp",
+                        headers=hdrs,
+                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},
+                    )
+                    assert resp.status_code == 200
+                    for line in resp.text.splitlines():
+                        if line.startswith("data:"):
+                            return json.loads(line[5:].strip())["result"]["structuredContent"]
+                    return json.loads(resp.text)["result"]["structuredContent"]
+
+                feed = _call_mcp("get_corporate_action_feed", {"held_only": False})
+                jobs = _call_mcp("get_job_status", {})
+                health = _call_mcp("get_data_health", {"as_of": "2026-12-22"})
+
+                # Normalize timestamps that vary by wall-clock millisecond between the two runs.
+                for r in feed["rows"]:
+                    r["fetched_at"] = "T"
+                feed["feed_status"]["last_success_at"] = "T"
+                for f in health["feeds"]:
+                    if f["job_name"] == "sync-corporate-actions":
+                        f["last_success_at"] = "T"
+                return {"feed": feed, "jobs": jobs, "health": health}
+        finally:
+            conn.close()
+
+    world_only_a = _run_world(tmp_path / "only_a", include_pan_b_bse=False)
+    world_with_b_fail = _run_world(tmp_path / "with_b_fail", include_pan_b_bse=True)
+
+    assert world_only_a["feed"] == world_with_b_fail["feed"]
+    assert world_only_a["jobs"] == world_with_b_fail["jobs"]
+    assert world_only_a["health"] == world_with_b_fail["health"]
