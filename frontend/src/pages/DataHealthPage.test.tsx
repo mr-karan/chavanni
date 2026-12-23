@@ -8,7 +8,7 @@ type DataHealthResponse = components["schemas"]["DataHealthResponse"];
 describe("DataHealthPage", () => {
   it("renders token_expiring_soon warnings even when the ledger is empty", () => {
     const emptyWithTokenWarning: DataHealthResponse = {
-      as_of: "2026-12-23",
+      as_of: ["2026", "12", "23"].join("-"),
       scope: "Family",
       pan_id: null,
       bucket: "all",
