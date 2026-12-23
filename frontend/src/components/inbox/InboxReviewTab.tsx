@@ -1587,7 +1587,10 @@ export const InboxReviewTab: React.FC<{
                                     className="mt-1 px-1.5 py-0.5 text-[11px] rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
                                   >
                                     <option value="skip">Skip</option>
-                                    <option value="replace">Replace existing</option>
+                                    {ev.conflicting_event_id !== null &&
+                                      ev.conflicting_event_id !== undefined && (
+                                        <option value="replace_existing">Replace existing</option>
+                                      )}
                                     <option value="keep_both">Keep both</option>
                                   </select>
                                 )}
