@@ -85,8 +85,45 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
   onOpenExtensions,
 }) => {
   // Privacy Mode treats ALL plugin-generated values as sensitive so unverified plugins cannot
-  // bypass masking by omitting sensitivity flags.
+  // bypass masking by omitting sensitivity flags. For unverified plugins, collapse the entire
+  // card body behind a placeholder showing only the plugin name and Unverified badge.
   const maskVal = (text: string): string => (privacy ? "•••••" : text);
+
+  if (privacy && pluginSource === "unverified") {
+    return (
+      <article
+        className="cv-card p-5 space-y-2"
+        data-testid={`plugin-card-${card.key}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Puzzle
+              className="w-4 h-4 text-[var(--cv-accent)] shrink-0"
+              aria-hidden="true"
+            />
+            <h3 className="text-[15px] font-semibold text-[var(--cv-ink)]">
+              {pluginName ?? "Unverified plugin"}
+            </h3>
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold">
+              Unverified
+            </span>
+          </div>
+          {onOpenExtensions && (
+            <button
+              type="button"
+              onClick={onOpenExtensions}
+              className="text-[11.5px] text-[var(--cv-accent)] font-semibold hover:underline"
+            >
+              {pluginName ? `${pluginName} · Plugin` : "Extensions"}
+            </button>
+          )}
+        </div>
+        <p className="text-[12.5px] text-[var(--cv-ink-muted)]">
+          Unverified plugin content hidden in privacy mode.
+        </p>
+      </article>
+    );
+  }
 
   return (
     <article
@@ -106,10 +143,10 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
             {card.badge && (
               <span
                 className={`inline-flex items-center px-2 py-0.5 rounded-[2px] border text-[11px] font-semibold ${
-                  TONE_BADGE[card.badge.tone] ?? TONE_BADGE.neutral
+                  privacy ? TONE_BADGE.neutral : (TONE_BADGE[card.badge.tone] ?? TONE_BADGE.neutral)
                 }`}
               >
-                {card.badge.label}
+                {maskVal(card.badge.label)}
               </span>
             )}
             {pluginSource === "unverified" && (
@@ -214,7 +251,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
                     </span>
                     {bar.target_pct != null && (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
-                        target {bar.target_pct}%
+                        target {maskVal(`${bar.target_pct}%`)}
                       </span>
                     )}
                     {bar.delta_pct != null && (
@@ -273,7 +310,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
                       key={ci}
                       className="px-3 py-1.5 text-[var(--cv-ink)] tabular-nums"
                     >
-                      {ci === 0 ? cell : maskVal(cell)}
+                      {maskVal(cell)}
                     </td>
                   ))}
                 </tr>
@@ -306,9 +343,11 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
                 />
               )}
               <div className="space-y-0.5">
-                <div className="font-semibold text-[var(--cv-ink)]">{c.title}</div>
+                <div className="font-semibold text-[var(--cv-ink)]">
+                  {privacy ? "Details hidden in privacy mode" : c.title}
+                </div>
                 <div>
-                  {privacy ? "Details hidden in privacy mode." : c.body}
+                  {privacy ? "•••••" : c.body}
                 </div>
               </div>
             </div>
@@ -318,7 +357,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
 
       {card.footer && (
         <p className="text-[11.5px] text-[var(--cv-ink-muted)] border-t border-[var(--cv-rule)] pt-2.5">
-          {card.footer}
+          {privacy ? "•••••" : card.footer}
         </p>
       )}
     </article>

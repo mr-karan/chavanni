@@ -379,9 +379,23 @@ function main(): void {
     const debtDelta = computeDeltaTenths(debtPaise, corePaise, targetDebtBps);
     const goldDelta = computeDeltaTenths(goldPaise, corePaise, targetGoldBps);
 
-    const absEq = eqDelta < 0 ? -eqDelta : eqDelta;
-    const absDebt = debtDelta < 0 ? -debtDelta : debtDelta;
-    const absGold = goldDelta < 0 ? -goldDelta : goldDelta;
+    // Compare exact unrounded |part * 10000 - targetBps * denom| so ties break on true drift, not rounded tenths.
+    let sEq = eqPaise;
+    let sDebt = debtPaise;
+    let sGold = goldPaise;
+    let sDenom = corePaise;
+    while (sDenom > 800_000_000_000_000) {
+      sEq = (sEq + 50) / 100;
+      sDebt = (sDebt + 50) / 100;
+      sGold = (sGold + 50) / 100;
+      sDenom = (sDenom + 50) / 100;
+    }
+    const eqRaw = sEq * 10000 - targetEqBps * sDenom;
+    const debtRaw = sDebt * 10000 - targetDebtBps * sDenom;
+    const goldRaw = sGold * 10000 - targetGoldBps * sDenom;
+    const absEq = eqRaw < 0 ? -eqRaw : eqRaw;
+    const absDebt = debtRaw < 0 ? -debtRaw : debtRaw;
+    const absGold = goldRaw < 0 ? -goldRaw : goldRaw;
     let maxLabel = "Equity";
     let maxDelta = eqDelta;
     let maxAbs = absEq;

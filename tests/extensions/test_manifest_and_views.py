@@ -82,6 +82,16 @@ def test_zip_upload_hardening() -> None:
     with pytest.raises(ManifestError, match="symlink"):
         parse_plugin_zip(symlink_zip, bundled_ids=set())
 
+    # Non-regular Unix file type (FIFO) rejected.
+    fifo_zip = _make_zip(
+        [
+            ("manifest.toml", VALID_MANIFEST.encode(), None),
+            ("plugin.wasm", good_wasm, stat.S_IFIFO | 0o600),
+        ]
+    )
+    with pytest.raises(ManifestError, match="not a regular file"):
+        parse_plugin_zip(fifo_zip, bundled_ids=set())
+
     # Path traversal rejected.
     trav_zip = _make_zip([("../manifest.toml", VALID_MANIFEST.encode(), None), ("plugin.wasm", good_wasm, None)])
     with pytest.raises(ManifestError, match="unsafe path"):
@@ -108,6 +118,61 @@ def test_zip_upload_hardening() -> None:
     bomb_zip = _make_zip([("manifest.toml", VALID_MANIFEST.encode(), None), ("plugin.wasm", bomb_bytes, None)])
     with pytest.raises(ManifestError, match="decompressed size"):
         parse_plugin_zip(bomb_zip, bundled_ids=set())
+
+
+def test_scientific_notation_rejected_in_manifest_and_settings() -> None:
+    """Scientific notation like 1e9999999 or 1e200 must be rejected before Decimal formatting."""
+    for bad in ("1e9999999", "1e200", "1E10"):
+        bad_manifest = (
+            VALID_MANIFEST
+            + f'\n[[settings]]\nkey = "pct"\nlabel = "Pct"\ntype = "decimal"\ndefault = "{bad}"\n'
+        )
+        with pytest.raises(ManifestError, match="plain decimal"):
+            parse_manifest_toml(bad_manifest)
+
+    from chavanni.core.extensions.plugins import discover_bundled_plugins
+
+    manifest = discover_bundled_plugins()["asset_drift"].manifest
+    for bad in ("1e9999999", "1e200"):
+        with pytest.raises(ManifestError, match="plain decimal"):
+            validate_plugin_settings(manifest, {"target_equity_pct": bad})
+
+
+def test_proposal_operations_and_manifest_text_are_redacted() -> None:
+    """PANs inside proposal operations (e.g. new_name) and manifest text are masked."""
+    pan_manifest = VALID_MANIFEST.replace("Test plugin", "Owner ABCDE1234F demo").replace(
+        'outputs = ["cards"]', 'outputs = ["cards", "proposals"]'
+    )
+    parsed = parse_manifest_toml(pan_manifest)
+    assert "ABCDE1234F" not in parsed.description
+
+    validated = validate_plugin_output(
+        {
+            "schema_version": 1,
+            "cards": [],
+            "alerts": [],
+            "proposals": [
+                {
+                    "title": "Merger",
+                    "operations": [
+                        {
+                            "op": "corporate_action",
+                            "action_kind": "MERGER",
+                            "isin": "INE002A01018",
+                            "ex_date": "2026-06-01",
+                            "ratio_num": "1",
+                            "ratio_den": "1",
+                            "new_isin": "INE002A01026",
+                            "new_name": "Merged Co ABCDE1234F Ltd",
+                        }
+                    ],
+                }
+            ],
+            "logs": [],
+        },
+        manifest=parsed,
+    )
+    assert "ABCDE1234F" not in validated["proposals"][0]["operations"][0]["new_name"]
 
 
 def test_asset_drift_rejects_invalid_target_sum() -> None:
@@ -285,15 +350,51 @@ def test_views_privacy_and_aggressive_hybrid_classification(tmp_path: Path) -> N
                 (nps_id,),
             )
 
+            # Equity Savings fund with blank category and sub_category = 'Equity Savings Fund'
+            # MUST also be classified as 'hybrid', never 'equity'.
+            cur_eqs = conn.execute(
+                """
+                INSERT INTO instruments (kind, isin, name, category, sub_category)
+                VALUES ('mutual_fund', 'INF200K01ES1', 'Sample Equity Savings ABCDE 1234 F 110098765432', NULL, 'Equity Savings Fund')
+                """
+            )
+            eqs_id = int(cur_eqs.lastrowid)
+            conn.execute(
+                """
+                INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)
+                VALUES (?, '2020-01-01', 'equity_oriented', 'amfi_category')
+                """,
+                (eqs_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    account_id, instrument_id, event_type, trade_date,
+                    quantity, price, amount, fees, source_kind, dedup_key, created_at
+                ) VALUES (?, ?, 'BUY', '2025-01-10', '100', '50', '5000', '0', 'manual', 'e3', '2025-01-10T00:00:00+00:00')
+                """,
+                (acc_id, eqs_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO prices (instrument_id, as_of, price, source)
+                VALUES (?, '2026-06-15', '55', 'amfi')
+                """,
+                (eqs_id,),
+            )
+
         views = build_plugin_views(conn, ["holdings", "overview"], as_of=date(2026, 6, 15))
         serialized = json.dumps(views)
         assert "ABCDE1234F" not in serialized
+        assert "ABCDE 1234 F" not in serialized
         assert "110012345678" not in serialized
+        assert "110098765432" not in serialized
         assert "FOLIO-9988776655" not in serialized
         assert "My Secret Folio" not in serialized
 
         items_by_id = {it["instrument_id"]: it for it in views["holdings"]["items"]}
         assert items_by_id[hyb_id]["asset_class"] == "hybrid"
+        assert items_by_id[eqs_id]["asset_class"] == "hybrid"
         assert items_by_id[nps_id]["asset_class"] == "equity"
     finally:
         conn.close()

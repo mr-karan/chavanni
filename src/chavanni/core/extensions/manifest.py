@@ -68,6 +68,9 @@ PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$")
 SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 WASM_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.wasm$")
+_PLAIN_DECIMAL_RE = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?$")
+_MAX_DECIMAL_TOTAL_DIGITS = 24
+_MAX_DECIMAL_FRAC_DIGITS = 8
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -124,12 +127,12 @@ class PluginManifest:
         return {spec.key: spec.default for spec in self.settings}
 
 
-def _clean_text(value: Any, *, field: str, min_len: int, max_len: int) -> str:
+def _clean_text(value: Any, *, field: str, min_len: int, max_len: int, redact: bool = False) -> str:
     if not isinstance(value, str):
         raise ManifestError(f"Manifest field '{field}' must be a string.")
     if _CONTROL_CHARS_RE.search(value):
         raise ManifestError(f"Manifest field '{field}' cannot contain control characters.")
-    cleaned = value.strip()
+    cleaned = redact_text(value.strip()) if redact else value.strip()
     if len(cleaned) < min_len or len(cleaned) > max_len:
         raise ManifestError(
             f"Manifest field '{field}' must be {min_len}..{max_len} characters."
@@ -143,8 +146,20 @@ def _parse_finite_decimal(raw: Any, *, field: str) -> Decimal:
     if isinstance(raw, float) and not math.isfinite(raw):
         raise ManifestError(f"Field '{field}' must be finite.")
     text = str(raw).strip()
-    if not text or len(text) > 48:
-        raise ManifestError(f"Field '{field}' must be a finite decimal number.")
+    if not text or not _PLAIN_DECIMAL_RE.fullmatch(text):
+        raise ManifestError(
+            f"Field '{field}' must be a plain decimal number (scientific notation is not allowed)."
+        )
+    unsigned = text.lstrip("-")
+    int_part, _, frac_part = unsigned.partition(".")
+    if len(int_part) + len(frac_part) > _MAX_DECIMAL_TOTAL_DIGITS:
+        raise ManifestError(
+            f"Field '{field}' exceeds maximum precision ({_MAX_DECIMAL_TOTAL_DIGITS} digits)."
+        )
+    if len(frac_part) > _MAX_DECIMAL_FRAC_DIGITS:
+        raise ManifestError(
+            f"Field '{field}' exceeds maximum decimal places ({_MAX_DECIMAL_FRAC_DIGITS})."
+        )
     try:
         dec = Decimal(text)
     except InvalidOperation as exc:
@@ -186,7 +201,7 @@ def _parse_setting_spec(raw: Any, seen_keys: set[str]) -> PluginSettingSpec:
         raise ManifestError(f"Duplicate setting key '{key}'.")
     seen_keys.add(key)
 
-    label = _clean_text(raw.get("label"), field=f"settings.{key}.label", min_len=1, max_len=60)
+    label = _clean_text(raw.get("label"), field=f"settings.{key}.label", min_len=1, max_len=60, redact=True)
     stype = raw.get("type")
     if stype not in ALLOWED_SETTING_TYPES:
         raise ManifestError(
@@ -195,7 +210,7 @@ def _parse_setting_spec(raw: Any, seen_keys: set[str]) -> PluginSettingSpec:
 
     help_text: str | None = None
     if "help" in raw and raw["help"] is not None:
-        help_text = _clean_text(raw["help"], field=f"settings.{key}.help", min_len=1, max_len=160)
+        help_text = _clean_text(raw["help"], field=f"settings.{key}.help", min_len=1, max_len=160, redact=True)
 
     if "default" not in raw:
         raise ManifestError(f"Setting '{key}' is missing a 'default' value.")
@@ -258,12 +273,12 @@ def _parse_setting_spec(raw: Any, seen_keys: set[str]) -> PluginSettingSpec:
         options: list[str] = []
         seen_opts: set[str] = set()
         for opt in raw_options:
-            clean_opt = _clean_text(opt, field=f"settings.{key}.options", min_len=1, max_len=60)
+            clean_opt = _clean_text(opt, field=f"settings.{key}.options", min_len=1, max_len=60, redact=True)
             if clean_opt in seen_opts:
                 raise ManifestError(f"Select setting '{key}' has duplicate option '{clean_opt}'.")
             seen_opts.add(clean_opt)
             options.append(clean_opt)
-        default_str = _clean_text(raw["default"], field=f"settings.{key}.default", min_len=1, max_len=60)
+        default_str = _clean_text(raw["default"], field=f"settings.{key}.default", min_len=1, max_len=60, redact=True)
         if default_str not in seen_opts:
             raise ManifestError(f"Select setting '{key}' default must be one of its options.")
         return PluginSettingSpec(
@@ -279,7 +294,7 @@ def _parse_setting_spec(raw: Any, seen_keys: set[str]) -> PluginSettingSpec:
     max_len = _parse_int(raw.get("max_length", 80), field=f"settings.{key}.max_length")
     if max_len < 1 or max_len > 200:
         raise ManifestError(f"String setting '{key}' max_length must be 1..200.")
-    default_str = _clean_text(raw["default"], field=f"settings.{key}.default", min_len=0, max_len=max_len)
+    default_str = _clean_text(raw["default"], field=f"settings.{key}.default", min_len=0, max_len=max_len, redact=True)
     return PluginSettingSpec(
         key=key,
         label=label,
@@ -328,13 +343,13 @@ def parse_manifest_toml(raw_toml: str | bytes) -> PluginManifest:
             f"Plugin id '{plugin_id}' must match ^[a-z0-9][a-z0-9_-]{{1,39}}$."
         )
 
-    name = _clean_text(data.get("name"), field="name", min_len=1, max_len=80)
+    name = _clean_text(data.get("name"), field="name", min_len=1, max_len=80, redact=True)
     version = _clean_text(data.get("version"), field="version", min_len=1, max_len=40)
     if not VERSION_RE.fullmatch(version):
         raise ManifestError(f"Plugin version '{version}' must be semver (e.g. 1.0.0).")
-    description = _clean_text(data.get("description"), field="description", min_len=1, max_len=300)
+    description = _clean_text(data.get("description"), field="description", min_len=1, max_len=300, redact=True)
     author = (
-        _clean_text(data["author"], field="author", min_len=1, max_len=80)
+        _clean_text(data["author"], field="author", min_len=1, max_len=80, redact=True)
         if "author" in data and data["author"] is not None
         else "Unknown"
     )
@@ -526,6 +541,10 @@ def parse_plugin_zip(
                 raise ManifestError(f"Archive member '{name}' is a symlink, which is not allowed.")
             if info.is_dir():
                 continue
+            if mode not in (0, stat.S_IFREG):
+                raise ManifestError(
+                    f"Archive member '{name}' is not a regular file (unsupported file type)."
+                )
             if "/" in name:
                 raise ManifestError(
                     f"Archive member '{name}' must be at the root of the ZIP (no subdirectories)."

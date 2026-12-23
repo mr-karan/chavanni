@@ -53,6 +53,20 @@ def _alerts_status(ctx) -> tuple[int, str]:
         return 0, ""
 
 
+def _plugins_version(ctx) -> str:
+    try:
+        from chavanni.core.db.connect import connect_ro
+        from chavanni.core.extensions.plugins import plugins_version
+
+        conn = connect_ro(ctx.config.db_path)
+        try:
+            return plugins_version(conn)
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return ""
+
+
 def _response(controller: DataModeController) -> DataModeResponse:
     ctx = controller.pin()
     try:
@@ -69,6 +83,7 @@ def _response(controller: DataModeController) -> DataModeResponse:
             review_queue_version=queue_ver,
             active_alert_count=active_alerts,
             alerts_version=alerts_ver,
+            plugins_version=_plugins_version(ctx),
         )
     finally:
         controller.unpin(ctx)

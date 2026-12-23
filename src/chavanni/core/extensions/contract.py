@@ -369,12 +369,22 @@ def _validate_proposal(raw: Any, index: int) -> dict[str, Any]:
 
     out: dict[str, Any] = {
         "title": title,
-        "operations": validated["operations"],
+        "operations": _redact_recursive(validated["operations"]),
         "evidence": validated["evidence"],
     }
     if retry_key is not None:
         out["retry_key"] = retry_key
     return out
+
+
+def _redact_recursive(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [_redact_recursive(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_recursive(v) for k, v in value.items()}
+    return value
 
 
 def validate_plugin_output(

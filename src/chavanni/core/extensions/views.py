@@ -7,8 +7,9 @@ as an exact JSON string.
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -22,11 +23,47 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.models import classify_asset_label
-from chavanni.core.log_redaction import redact_text
+from chavanni.core.log_redaction import mask_pans_in_text, redact_prans, redact_text
 from chavanni.core.nps import nps_details_for_instrument
 
 ZERO = Decimal("0")
 SAMPLE_FIXTURE_DATE = date(2026, 6, 15)
+
+_SPACED_PAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}[\s-]*[0-9]{4}[\s-]*[A-Za-z](?![A-Za-z0-9])")
+_BARE_12_DIGIT_RE = re.compile(r"(?<!\d)\d{12}(?!\d)")
+_EXTRA_HYBRID_PHRASES = (
+    "equity savings",
+    "aggressive hybrid",
+    "conservative hybrid",
+    "balanced hybrid",
+    "balanced advantage",
+    "dynamic asset",
+    "multi asset",
+    "arbitrage",
+)
+
+
+def _sanitize_view_text(
+    text: str,
+    *,
+    known_pans: Collection[str] = (),
+    known_prans: Collection[str] = (),
+) -> str:
+    """Conservatively mask compact/spaced/dashed PANs, known PRANs, and bare 12-digit numbers."""
+    out = mask_pans_in_text(text)
+    out = redact_prans(out, known_prans=known_prans or None)
+    out = redact_text(out)
+    for pan in known_pans:
+        clean = pan.strip().upper()
+        if len(clean) == 10:
+            pattern = re.compile(
+                rf"{re.escape(clean[:5])}[\s-]*{re.escape(clean[5:9])}[\s-]*{re.escape(clean[9])}",
+                re.IGNORECASE,
+            )
+            out = pattern.sub("[PAN]", out)
+    out = _SPACED_PAN_RE.sub("[PAN]", out)
+    out = _BARE_12_DIGIT_RE.sub("[PRAN]", out)
+    return out
 
 
 def _dec_str(value: Decimal | None) -> str | None:
@@ -69,6 +106,10 @@ def classify_holding_asset_class(ledger: Ledger, holding: HoldingSummary) -> tup
         return ("unknown", "nps_scheme")
 
     if kind in ("mutual_fund", "etf"):
+        heading = f"{holding.category or ''} {holding.sub_category or ''}".strip().lower()
+        # Explicit precedence for equity savings & all hybrid phrases BEFORE equity tax-orientation.
+        if any(phrase in heading for phrase in _EXTRA_HYBRID_PHRASES):
+            return ("hybrid", "amfi_category")
         family = _heading_family(holding.category, holding.sub_category)
         # Explicit precedence for hybrid, gold, debt, overseas, and FoF BEFORE tax-orientation.
         if family == "hybrid":
@@ -94,8 +135,40 @@ def classify_holding_asset_class(ledger: Ledger, holding: HoldingSummary) -> tup
     return ("unknown", "kind")
 
 
-def build_holdings_view(ledger: Ledger, holdings: list[HoldingSummary]) -> dict[str, Any]:
+def _collect_known_identifiers(
+    ledger: Ledger,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    known_pans = frozenset(str(p).strip().upper() for p in ledger.pans if p)
+    prans: set[str] = set()
+    for acc in ledger.accounts.values():
+        if getattr(acc, "kind", None) == "nps" and getattr(acc, "external_id", None):
+            digits = "".join(ch for ch in str(acc.external_id) if ch.isdigit())
+            if len(digits) == 12:
+                prans.add(digits)
+    if conn is not None:
+        try:
+            for row in conn.execute("SELECT external_id FROM accounts WHERE kind = 'nps'").fetchall():
+                digits = "".join(ch for ch in str(row[0] or "") if ch.isdigit())
+                if len(digits) == 12:
+                    prans.add(digits)
+        except sqlite3.Error:
+            pass
+    return known_pans, frozenset(prans)
+
+
+def build_holdings_view(
+    ledger: Ledger,
+    holdings: list[HoldingSummary],
+    *,
+    known_pans: Collection[str] | None = None,
+    known_prans: Collection[str] | None = None,
+) -> dict[str, Any]:
     """Build the privacy-safe `holdings` view payload using an explicit field allowlist."""
+    if known_pans is None or known_prans is None:
+        auto_pans, auto_prans = _collect_known_identifiers(ledger)
+        known_pans = auto_pans if known_pans is None else known_pans
+        known_prans = auto_prans if known_prans is None else known_prans
     total_priced = ZERO
     priced_count = 0
     unpriced_count = 0
@@ -129,14 +202,22 @@ def build_holdings_view(ledger: Ledger, holdings: list[HoldingSummary]) -> dict[
         items.append(
             {
                 "instrument_id": int(h.instrument_id),
-                "name": redact_text(h.name)[:120],
+                "name": _sanitize_view_text(h.name, known_pans=known_pans, known_prans=known_prans)[:120],
                 "kind": str(h.kind),
                 "bucket": str(h.bucket),
                 "allocation_label": str(alloc_label),
                 "asset_class": asset_class,
                 "asset_class_source": asset_class_source,
-                "category": redact_text(h.category)[:80] if h.category else None,
-                "sub_category": redact_text(h.sub_category)[:80] if h.sub_category else None,
+                "category": (
+                    _sanitize_view_text(h.category, known_pans=known_pans, known_prans=known_prans)[:80]
+                    if h.category
+                    else None
+                ),
+                "sub_category": (
+                    _sanitize_view_text(h.sub_category, known_pans=known_pans, known_prans=known_prans)[:80]
+                    if h.sub_category
+                    else None
+                ),
                 "units": _dec_str(h.units),
                 "cost_basis": _dec_str(h.cost_basis),
                 "cost_known": cost_known,
@@ -255,9 +336,12 @@ def build_plugin_views(
         return {}
     ledger = load_ledger(conn, as_of)
     holdings = compute_holdings(ledger)
+    known_pans, known_prans = _collect_known_identifiers(ledger, conn)
     views: dict[str, Any] = {}
     if "holdings" in requested:
-        views["holdings"] = build_holdings_view(ledger, holdings)
+        views["holdings"] = build_holdings_view(
+            ledger, holdings, known_pans=known_pans, known_prans=known_prans
+        )
     if "overview" in requested:
         views["overview"] = build_overview_view(ledger, holdings)
     return views

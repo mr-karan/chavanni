@@ -254,8 +254,27 @@ def test_overview_hides_cards_when_pan_filtered_or_globally_disabled(
         cookies={session_cookie_name(cfg): sess.session_id},
         headers={"Origin": "https://localhost"},
     ) as client:
+        # Invalid draft settings on preview must return HTTP 400 (not 500).
+        r_bad_prev = client.post(
+            "/api/extensions/plugins/asset_drift/preview",
+            json={
+                "settings": {
+                    "target_equity_pct": "50",
+                    "target_debt_pct": "30",
+                    "target_gold_pct": "10",
+                }
+            },
+        )
+        assert r_bad_prev.status_code == 400, r_bad_prev.text
+
+        dm_before = client.get("/api/data-mode").json()
+        assert dm_before["plugins_version"]
+
         r_tog = client.post("/api/extensions/plugins/asset_drift/toggle", json={"enabled": True})
         assert r_tog.status_code == 200
+
+        dm_after = client.get("/api/data-mode").json()
+        assert dm_after["plugins_version"] != dm_before["plugins_version"]
 
         ov = client.get("/api/overview").json()
         assert len(ov["plugin_cards"]) == 1

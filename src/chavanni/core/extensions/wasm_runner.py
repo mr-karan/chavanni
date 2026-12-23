@@ -32,10 +32,28 @@ MAX_JSON_DEPTH = 32
 DEFAULT_FUEL_LIMIT = 1_500_000_000
 DEFAULT_LINEAR_MEMORY_BYTES = 64 * 1024 * 1024
 DEFAULT_RLIMIT_AS_BYTES = 1024 * 1024 * 1024
+MIN_RLIMIT_AS_BYTES = 256 * 1024 * 1024
 DEFAULT_RLIMIT_FSIZE_BYTES = 4 * 1024 * 1024
 DEFAULT_WALL_TIMEOUT_SECONDS = 15.0
 MAX_WALL_TIMEOUT_SECONDS = 30.0
 DEFAULT_RSS_LIMIT_BYTES = 512 * 1024 * 1024
+
+
+def _adaptive_rlimit_as_bytes(requested: int) -> int:
+    """Adapt RLIMIT_AS on low-RAM Linux hosts: min(requested, max(256 MiB, available - 256 MiB))."""
+    if not sys.platform.startswith("linux"):
+        return requested
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        avail_bytes = int(parts[1]) * 1024
+                        return min(requested, max(MIN_RLIMIT_AS_BYTES, avail_bytes - MIN_RLIMIT_AS_BYTES))
+    except OSError:
+        pass
+    return requested
 
 _WASM_CHILD_LOCK = threading.Lock()
 
@@ -173,7 +191,7 @@ def run_wasm_plugin(
                 "in_path": str(in_path),
                 "out_path": str(out_path),
                 "err_path": str(err_path),
-                "memory_bytes": int(memory_bytes),
+                "memory_bytes": int(_adaptive_rlimit_as_bytes(int(memory_bytes))),
                 "cpu_seconds": cpu_seconds,
                 "fsize_bytes": int(fsize_bytes),
                 "linear_memory_bytes": int(linear_memory_bytes),

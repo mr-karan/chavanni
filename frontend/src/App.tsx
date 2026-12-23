@@ -358,6 +358,7 @@ export const App: React.FC = () => {
     refreshData,
     refreshAfterWrite,
     noteLedgerVersion,
+    notePluginsVersion,
     prefetchBucket,
     cancelBucketPrefetch,
     prefetchPanChoices,
@@ -377,6 +378,8 @@ export const App: React.FC = () => {
   });
   const noteLedgerVersionRef = useRef(noteLedgerVersion);
   noteLedgerVersionRef.current = noteLedgerVersion;
+  const notePluginsVersionRef = useRef(notePluginsVersion);
+  notePluginsVersionRef.current = notePluginsVersion;
 
   const [polledPendingReviewCount, setPolledPendingReviewCount] = useState<number | null>(null);
   const [polledReviewQueueVersion, setPolledReviewQueueVersion] = useState<string>("");
@@ -433,6 +436,7 @@ export const App: React.FC = () => {
           review_queue_version?: string;
           active_alert_count?: number;
           alerts_version?: string;
+          plugins_version?: string;
         }>("/api/data-mode");
         if (!stopped && res.data_mode !== dataMode) {
           window.location.reload();
@@ -440,6 +444,9 @@ export const App: React.FC = () => {
         }
         if (!stopped && res.ledger_version) {
           noteLedgerVersionRef.current(res.ledger_version);
+        }
+        if (!stopped && res.plugins_version) {
+          notePluginsVersionRef.current(res.plugins_version);
         }
         if (!stopped && typeof res.pending_review_count === "number") {
           setPolledPendingReviewCount(res.pending_review_count);

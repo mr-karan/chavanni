@@ -200,7 +200,9 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
       );
       setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)));
       setModalPlugin(null);
-      if (res.run && !res.run.ok && !res.run.skipped) {
+      if (res.run == null) {
+        setStatusMsg(`${plugin.name} enabled (paused while global plugins switch is off).`);
+      } else if (!res.run.ok && !res.run.skipped) {
         setErrMsg(`${plugin.name} enabled, but the initial run failed: ${res.run.error ?? "error"}`);
       } else {
         setStatusMsg(`${plugin.name} enabled and ran successfully.`);

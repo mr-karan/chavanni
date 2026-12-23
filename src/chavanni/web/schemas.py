@@ -258,6 +258,10 @@ class MetaResponse(BaseModel):
         default="",
         description="Content version of Inbox alerts, deliveries, and webhook config.",
     )
+    plugins_version: str = Field(
+        default="",
+        description="Content version of WASM plugin state, cached Overview cards, and global kill switch.",
+    )
 
 
 class DataModeResponse(BaseModel):
@@ -286,6 +290,13 @@ class DataModeResponse(BaseModel):
             "Content version of the active ledger; changes when a ledger input changes, so an "
             "open tab can revalidate its in-memory cache."
         )
+    )
+    plugins_version: str = Field(
+        default="",
+        description=(
+            "Content version of WASM plugin state, cached Overview cards, and global kill switch; "
+            "changes when scheduled or manual plugin runs update state."
+        ),
     )
 
 

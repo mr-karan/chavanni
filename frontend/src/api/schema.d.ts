@@ -4424,6 +4424,12 @@ export interface components {
              * @description Content version of the active ledger; changes when a ledger input changes, so an open tab can revalidate its in-memory cache.
              */
             ledger_version: string;
+            /**
+             * Plugins Version
+             * @description Content version of WASM plugin state, cached Overview cards, and global kill switch; changes when scheduled or manual plugin runs update state.
+             * @default
+             */
+            plugins_version: string;
         };
         /** DeleteEventRequest */
         DeleteEventRequest: {
@@ -6618,6 +6624,12 @@ export interface components {
              * @default
              */
             alerts_version: string;
+            /**
+             * Plugins Version
+             * @description Content version of WASM plugin state, cached Overview cards, and global kill switch.
+             * @default
+             */
+            plugins_version: string;
         };
         /** MonthlyCashflowDto */
         MonthlyCashflowDto: {

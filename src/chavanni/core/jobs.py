@@ -430,7 +430,7 @@ def _run_deliver_alerts(_conn: sqlite3.Connection, cfg: Config) -> dict[str, obj
 def _run_plugins(_conn: sqlite3.Connection, cfg: Config) -> dict[str, object]:
     from chavanni.core.extensions.plugins import run_all_enabled_plugins
 
-    return dict(run_all_enabled_plugins(cfg))
+    return dict(run_all_enabled_plugins(cfg, already_locked=True))
 
 
 JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {

@@ -7,7 +7,7 @@ BUNDLED_DIR="$ROOT_DIR/src/chavanni/core/extensions/bundled"
 echo "Building asset_drift (TypeScript / AssemblyScript)..."
 (
   cd "$ROOT_DIR/plugins/asset-drift"
-  pnpm install --frozen-lockfile || pnpm install
+  pnpm install --frozen-lockfile
   pnpm run build
 )
 mkdir -p "$BUNDLED_DIR/asset_drift"

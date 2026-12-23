@@ -317,6 +317,7 @@ export function useLedgerData({
   const dataModeRef = useRef(dataMode);
   dataModeRef.current = dataMode;
   const ledgerVersionRef = useRef<string | null>(null);
+  const pluginsVersionRef = useRef<string | null>(null);
   const cacheRef = useRef<Map<string, CacheEntry>>(new Map());
   const cacheUnitsRef = useRef(0);
   const resetDataRef = useRef<() => void>(() => {});
@@ -628,6 +629,7 @@ export function useLedgerData({
             metaRef.current = m;
             metaEpochRef.current = epoch;
             if (m.ledger_version) ledgerVersionRef.current = m.ledger_version;
+            if (m.plugins_version) pluginsVersionRef.current = m.plugins_version;
             setMeta(m);
           }
 
@@ -1043,9 +1045,10 @@ export function useLedgerData({
     await fetchForTab(tab, nextEpoch);
     // A local write changed the server ledger too; remember its new token so the next poll does
     // not trigger a duplicate revalidation of the page we just refreshed.
-    void apiJson<{ data_mode: string; ledger_version?: string }>("/api/data-mode")
+    void apiJson<{ data_mode: string; ledger_version?: string; plugins_version?: string }>("/api/data-mode")
       .then((res) => {
         if (res.ledger_version) ledgerVersionRef.current = res.ledger_version;
+        if (res.plugins_version) pluginsVersionRef.current = res.plugins_version;
       })
       .catch(() => {
         // The next poll will catch up; a failed version refresh must not affect the page.
@@ -1068,6 +1071,21 @@ export function useLedgerData({
       ledgerVersionRef.current = version;
       // Another tab, MCP or a scheduled job changed the ledger: mark every cached scope stale
       // and revalidate the open page (and the overview badge data).
+      void refreshAfterWrite();
+    },
+    [refreshAfterWrite]
+  );
+
+  const notePluginsVersion = useCallback(
+    (version: string | null | undefined) => {
+      if (!version) return;
+      if (pluginsVersionRef.current === null) {
+        pluginsVersionRef.current = version;
+        return;
+      }
+      if (pluginsVersionRef.current === version) return;
+      pluginsVersionRef.current = version;
+      // Scheduled or background plugin runs updated state/cards: revalidate open Overview & Data Health.
       void refreshAfterWrite();
     },
     [refreshAfterWrite]
@@ -1115,6 +1133,7 @@ export function useLedgerData({
     metaEpochRef.current = -1;
     metaRef.current = null;
     ledgerVersionRef.current = null;
+    pluginsVersionRef.current = null;
     cacheRef.current.clear();
     cacheUnitsRef.current = 0;
     prefetchAbortRef.current = null;
@@ -1512,6 +1531,7 @@ export function useLedgerData({
     refreshData,
     refreshAfterWrite,
     noteLedgerVersion,
+    notePluginsVersion,
     fetchTab: fetchForTab,
     prefetchBucket,
     cancelBucketPrefetch,

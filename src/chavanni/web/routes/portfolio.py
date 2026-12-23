@@ -409,10 +409,12 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
     fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, first_yr - 1, -1)]
     controller = request.app.state.data_mode
     from chavanni.core.alerts import alerts_status
+    from chavanni.core.extensions.plugins import plugins_version
     from chavanni.core.review_queue import queue_status
 
     pending_review_count, review_queue_version = queue_status(conn)
     active_alert_count, alerts_version = alerts_status(conn)
+    plugins_ver = plugins_version(conn)
     return MetaResponse(
         pans=pans,
         accounts=accounts,
@@ -426,6 +428,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
         review_queue_version=review_queue_version,
         active_alert_count=active_alert_count,
         alerts_version=alerts_version,
+        plugins_version=plugins_ver,
     )
 
 

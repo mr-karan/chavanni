@@ -34,6 +34,7 @@ from chavanni.core.extensions.views import (
 from chavanni.core.extensions.wasm_runner import (
     DEFAULT_FUEL_LIMIT,
     DEFAULT_WALL_TIMEOUT_SECONDS,
+    WASM_MAGIC,
     WasmSandboxError,
     run_wasm_plugin,
 )
@@ -124,11 +125,13 @@ def list_installed_plugins(conn: sqlite3.Connection) -> list[InstalledPlugin]:
         if manifest.id != pid:
             continue
         wasm_blob = bytes(row["wasm_blob"])
+        if not wasm_blob.startswith(WASM_MAGIC):
+            continue
         plugins[pid] = InstalledPlugin(
             manifest=manifest,
             source="unverified",
             wasm_bytes=wasm_blob,
-            wasm_sha256=str(row["wasm_sha256"]),
+            wasm_sha256=hashlib.sha256(wasm_blob).hexdigest(),
             installed_at=str(row["installed_at"]),
         )
     # Stable order: bundled first (sorted by id), then user-installed.
@@ -299,7 +302,10 @@ def preview_plugin_on_sample(
     if settings_override is not None:
         merged_raw = dict(base_settings)
         merged_raw.update(settings_override)
-        settings = validate_plugin_settings(plugin.manifest, merged_raw)
+        try:
+            settings = validate_plugin_settings(plugin.manifest, merged_raw)
+        except ManifestError as exc:
+            raise PluginError(str(exc), status_code=400) from exc
     else:
         settings = base_settings
 
@@ -524,6 +530,7 @@ def _execute_plugin_locked(
             or current_plugin.wasm_sha256 != expected_sha
             or fresh_state is None
             or not bool(fresh_state["enabled"])
+            or fresh_state["paused_at"] is not None
             or int(fresh_state["settings_revision"]) != expected_rev
         ):
             return PluginRunOutcome(
@@ -790,54 +797,90 @@ def run_plugin_now(
     return (plugin_summary_dict(plugin, final_state), outcome)
 
 
-def run_all_enabled_plugins(config: Config, *, as_of: date | None = None) -> dict[str, Any]:
+def run_all_enabled_plugins(
+    config: Config,
+    *,
+    as_of: date | None = None,
+    already_locked: bool = False,
+) -> dict[str, Any]:
     """Scheduled job handler: run every enabled, non-paused plugin sequentially."""
-    conn = connect_rw(config.db_path)
-    try:
-        if not _is_plugins_globally_enabled(conn):
-            return {"skipped": "plugins_disabled", "ran": 0, "ok": 0, "failed": 0}
-
-        plugins = list_installed_plugins(conn)
-        states = {
-            str(r["plugin_id"]): r
-            for r in conn.execute("SELECT * FROM plugin_state WHERE enabled = 1 AND paused_at IS NULL").fetchall()
-        }
-        eligible = [p for p in plugins if p.manifest.id in states]
-        if not eligible:
-            return {"ran": 0, "ok": 0, "failed": 0}
-
-        ran = 0
-        ok_count = 0
-        failed_count = 0
-        paused_ids: list[str] = []
-        for plugin in eligible:
-            # Recheck global kill switch before every child.
+    lock_cm = contextlib.nullcontext() if already_locked else _acquire_plugin_lock(config)
+    with lock_cm:
+        conn = connect_rw(config.db_path)
+        try:
             if not _is_plugins_globally_enabled(conn):
-                break
-            outcome = _execute_plugin_locked(
-                conn,
-                config,
-                plugin.manifest.id,
-                as_of=as_of,
-                resume_if_paused=False,
-            )
-            if outcome.skipped:
-                continue
-            ran += 1
-            if outcome.ok:
-                ok_count += 1
-            else:
-                failed_count += 1
-                if outcome.paused:
-                    paused_ids.append(plugin.manifest.id)
-        return {
-            "ran": ran,
-            "ok": ok_count,
-            "failed": failed_count,
-            "paused": paused_ids,
-        }
-    finally:
-        conn.close()
+                return {"skipped": "plugins_disabled", "ran": 0, "ok": 0, "failed": 0}
+
+            plugins = list_installed_plugins(conn)
+            states = {
+                str(r["plugin_id"]): r
+                for r in conn.execute(
+                    "SELECT * FROM plugin_state WHERE enabled = 1 AND paused_at IS NULL"
+                ).fetchall()
+            }
+            eligible = [p for p in plugins if p.manifest.id in states]
+            if not eligible:
+                return {"ran": 0, "ok": 0, "failed": 0}
+
+            ran = 0
+            ok_count = 0
+            failed_count = 0
+            paused_ids: list[str] = []
+            for plugin in eligible:
+                # Recheck global kill switch before every child.
+                if not _is_plugins_globally_enabled(conn):
+                    break
+                outcome = _execute_plugin_locked(
+                    conn,
+                    config,
+                    plugin.manifest.id,
+                    as_of=as_of,
+                    resume_if_paused=False,
+                )
+                if outcome.skipped:
+                    continue
+                ran += 1
+                if outcome.ok:
+                    ok_count += 1
+                else:
+                    failed_count += 1
+                    if outcome.paused:
+                        paused_ids.append(plugin.manifest.id)
+            return {
+                "ran": ran,
+                "ok": ok_count,
+                "failed": failed_count,
+                "paused": paused_ids,
+            }
+        finally:
+            conn.close()
+
+
+def plugins_version(conn: sqlite3.Connection) -> str:
+    """Compact digest of plugin runtime state, cached cards, and global kill switch for polling."""
+    h = hashlib.blake2b(digest_size=12)
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'plugins_enabled'"
+    ).fetchone()
+    h.update(str(row[0] if row is not None else "true").encode("utf-8"))
+    h.update(b"\x1f")
+    for r in conn.execute(
+        """
+        SELECT plugin_id, enabled, settings_revision, consecutive_failures,
+               paused_at, pause_reason, last_run_at, last_run_status, updated_at
+        FROM plugin_state
+        ORDER BY plugin_id
+        """
+    ).fetchall():
+        h.update(repr(tuple(r)).encode("utf-8", "backslashreplace"))
+        h.update(b"\x1e")
+    h.update(b"\x1f")
+    for r in conn.execute(
+        "SELECT id, plugin_id, card_key, run_date, generated_at FROM plugin_cards ORDER BY id"
+    ).fetchall():
+        h.update(repr(tuple(r)).encode("utf-8", "backslashreplace"))
+        h.update(b"\x1e")
+    return h.hexdigest()
 
 
 def load_overview_plugin_cards(conn: sqlite3.Connection) -> list[dict[str, Any]]:
