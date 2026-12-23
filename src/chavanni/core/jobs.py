@@ -381,7 +381,11 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 conn, "sync_corporate_actions", lambda: sync_corporate_actions_data(conn)
             )
         except Exception as exc:
-            out["sync_corporate_actions"] = _error_summary(exc)
+            err_part: dict[str, object] = _error_summary(exc)
+            partial = getattr(exc, "partial_summary", None)
+            if isinstance(partial, dict):
+                err_part = {**partial, **err_part}
+            out["sync_corporate_actions"] = err_part
 
     return out
 

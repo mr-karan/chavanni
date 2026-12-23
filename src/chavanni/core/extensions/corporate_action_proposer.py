@@ -520,6 +520,14 @@ def run_corporate_action_proposer(
                     ]
                     remaining = [op for op in ops if not all_ops_already_recorded(conn, [op])]
                     if remaining:
+                        bse_title_parts: list[str] = []
+                        for rop in remaining:
+                            ak = str(rop.get("action_kind") or "")
+                            if ak == "SPLIT":
+                                bse_title_parts.append(f"Split {ratio.label}")
+                            elif ak == "ISIN_CHANGE":
+                                bse_title_parts.append("ISIN change")
+                        bse_title_summary = " + ".join(bse_title_parts) or f"Split {ratio.label} + ISIN change"
                         enqueue_change_set(
                             conn,
                             operations=remaining,
@@ -530,7 +538,7 @@ def run_corporate_action_proposer(
                                 f"builtin:ca:bse:{canon_isin}:{ex_iso}:split_isin",
                                 {"ops": remaining, "evidence": ev},
                             ),
-                            title=f"{inst_name}: Split {ratio.label} + ISIN change ({ex_iso})",
+                            title=f"{inst_name}: {bse_title_summary} ({ex_iso})",
                             proposal_meta={
                                 "inferred_from_prices": True,
                                 "warnings": [],

@@ -450,6 +450,8 @@ def _resolve_and_store_bc_rows(
                     COALESCE(scrip_code, ''), COALESCE(isin, ''), COALESCE(new_isin, ''), raw_purpose
                 ) DO UPDATE SET
                     trade_date = CASE
+                        WHEN corporate_action_feed.trade_date = corporate_action_feed.ex_date
+                        THEN corporate_action_feed.trade_date
                         WHEN excluded.trade_date >= corporate_action_feed.trade_date
                         THEN excluded.trade_date ELSE corporate_action_feed.trade_date
                     END,

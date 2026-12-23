@@ -299,14 +299,21 @@ def _scrub_restricted_ca_error(error_text: str | None) -> str | None:
 
 def _scrub_ca_summary_dict(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
+    nse_ok = out.get("nse_ok")
+    nse_err = out.get("nse_error")
     for k in ("bse", "proposer", "bse_error", "proposer_error", "nse_ok", "nse_data_date", "nse_error"):
         out.pop(k, None)
-    if "error" in out and isinstance(out["error"], str):
-        scrubbed = _scrub_restricted_ca_error(out["error"])
-        if scrubbed is None:
-            out.pop("error", None)
+    if nse_ok is True:
+        out.pop("error", None)
+    elif "error" in out and isinstance(out["error"], str):
+        if nse_err:
+            out["error"] = f"NSE download failed: {nse_err}"
         else:
-            out["error"] = scrubbed
+            scrubbed = _scrub_restricted_ca_error(out["error"])
+            if scrubbed is None:
+                out.pop("error", None)
+            else:
+                out["error"] = scrubbed
     return out
 
 

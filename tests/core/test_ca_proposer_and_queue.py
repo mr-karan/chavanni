@@ -838,3 +838,136 @@ def test_pan_a_mcp_responses_identical_with_or_without_pan_b_bse_failure(tmp_pat
     assert world_only_a["feed"] == world_with_b_fail["feed"]
     assert world_only_a["jobs"] == world_with_b_fail["jobs"]
     assert world_only_a["health"] == world_with_b_fail["health"]
+
+
+def test_post_ex_date_bc_relisting_keeps_ex_date_price_warning_stable(tmp_path):
+    """Ingesting ex_date followed by ex_date + 1 must keep trade_date locked to ex_date
+    so genuine ex-date price mismatch warnings stay intact without Day-2 churn."""
+    import io
+    import json
+    import zipfile
+
+    import httpx
+
+    from chavanni.core.feeds.corporate_actions_nse import sync_nse_corporate_actions
+
+    _cfg, conn = _setup(tmp_path)
+    try:
+        _add_holding(conn, isin="INE777A01011", symbol="POSTEX", qty="10")
+
+        def _make_bundle(dmy_str: str, trade_iso: str, prev_close: str, close_p: str):
+            bc_csv = (
+                "SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\n"
+                "EQ,POSTEX,PostEx Ltd,2026-12-23,,,2026-12-21,,,FVSPLT FRM RS 10 TO RS 2\n"
+            )
+            buf_pr = io.BytesIO()
+            with zipfile.ZipFile(buf_pr, "w") as zf:
+                zf.writestr(f"bc{dmy_str}.csv", bc_csv)
+            bhav_csv = (
+                "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,"
+                "XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,"
+                "LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,"
+                "ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\n"
+                f"{trade_iso},{trade_iso},CM,NSE,STK,1,INE777A01011,POSTEX,EQ,,,,,,1000,1000,900,{close_p},{close_p},{prev_close},0,{close_p},0,0,100,100000,10,F1,1,,,,,\n"
+            )
+            buf_bhav = io.BytesIO()
+            with zipfile.ZipFile(buf_bhav, "w") as zf:
+                zf.writestr("bhav.csv", bhav_csv)
+            return buf_pr.getvalue(), buf_bhav.getvalue()
+
+        # Day 1 (ex_date = 2026-12-21): mismatched price (1000 -> 900 vs 5:1 split)
+        pr_d1, bhav_d1 = _make_bundle("211226", "2026-12-21", "1000.00", "900.00")
+        # Day 2 (ex_date + 1 = 2026-12-22): re-listed because record_date is 2026-12-23
+        pr_d2, bhav_d2 = _make_bundle("221226", "2026-12-22", "900.00", "905.00")
+
+        def handler_d1(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if "PR211226.zip" in u:
+                return httpx.Response(200, content=pr_d1)
+            if "20261221" in u:
+                return httpx.Response(200, content=bhav_d1)
+            return httpx.Response(404)
+
+        def handler_d2(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if "PR221226.zip" in u:
+                return httpx.Response(200, content=pr_d2)
+            if "20261222" in u:
+                return httpx.Response(200, content=bhav_d2)
+            return httpx.Response(404)
+
+        with httpx.Client(transport=httpx.MockTransport(handler_d1)) as c1:
+            sync_nse_corporate_actions(conn, c1, as_of=date(2026, 12, 21), gap_fill_days=0)
+        res1 = run_corporate_action_proposer(conn, as_of=date(2026, 12, 21))
+        assert res1["proposals_submitted"] == 1
+
+        row_before = conn.execute("SELECT id, payload_json, sources_json, preview_revision FROM review_items").fetchone()
+        payload1 = json.loads(row_before["payload_json"])
+        assert payload1["options"][0]["warnings"], "Expected price-mismatch warning on ex_date"
+        sources1 = json.loads(row_before["sources_json"])
+        assert len(sources1) == 1
+
+        with httpx.Client(transport=httpx.MockTransport(handler_d2)) as c2:
+            sync_nse_corporate_actions(conn, c2, as_of=date(2026, 12, 22), gap_fill_days=0)
+        feed_row = conn.execute("SELECT trade_date, prev_close, close_price FROM corporate_action_feed").fetchone()
+        assert feed_row["trade_date"] == "2026-12-21"
+        assert feed_row["prev_close"] == "1000.00"
+        assert feed_row["close_price"] == "900.00"
+
+        res2 = run_corporate_action_proposer(conn, as_of=date(2026, 12, 22))
+        assert res2["proposals_submitted"] == 1  # idempotent dedup retry
+        row_after = conn.execute("SELECT id, payload_json, sources_json FROM review_items").fetchone()
+        assert row_after["id"] == row_before["id"]
+        assert len(json.loads(row_after["sources_json"])) == 1
+        assert json.loads(row_after["payload_json"])["options"][0]["warnings"] == payload1["options"][0]["warnings"]
+    finally:
+        conn.close()
+
+
+def test_sync_all_preserves_partial_nse_summary_for_restricted_token(tmp_path, monkeypatch):
+    """When sync-all hits a BSE failure for PAN B while NSE succeeded, _sync_all preserves
+    partial_summary so PAN A's scrubbed job status matches the NSE-only summary."""
+    from chavanni.core.feeds.corporate_actions_sync import CorporateActionsPartialFailure
+    from chavanni.core.jobs import _sync_all
+    from chavanni.mcp.server import _scrub_restricted_job_row
+
+    cfg, conn = _setup(tmp_path)
+    try:
+        _add_holding(conn, isin="INE777A01022", symbol="SYNCALL")
+        set_app_settings(conn, {"sched_sync_corporate_actions_enabled": "true"})
+        nse_part = {"days_synced": 1, "latest_date": "2026-12-22", "rows_inserted": 0}
+        partial = {
+            "skipped": False,
+            "data_date": "2026-12-22",
+            "nse_ok": True,
+            "nse_data_date": "2026-12-22",
+            "nse": nse_part,
+            "bse": {"error": "HTTP 403; forbidden"},
+        }
+
+        monkeypatch.setattr(
+            "chavanni.core.jobs._call_part",
+            lambda c, name, fn: fn() if name == "sync_corporate_actions" else {"skipped": True},
+        )
+
+        def _fake_ok(c):
+            return {"skipped": False, "data_date": "2026-12-22", "nse": nse_part, "bse": {"skipped": True}}
+
+        def _fake_partial_fail(c):
+            raise CorporateActionsPartialFailure("BSE download failed: HTTP 403; forbidden", partial_summary=partial)
+
+        monkeypatch.setattr("chavanni.core.feeds.corporate_actions_sync.sync_corporate_actions_data", _fake_ok)
+        out_ok = _sync_all(conn, cfg)
+
+        monkeypatch.setattr("chavanni.core.feeds.corporate_actions_sync.sync_corporate_actions_data", _fake_partial_fail)
+        out_fail = _sync_all(conn, cfg)
+
+        assert "error" in out_fail["sync_corporate_actions"]
+        import json
+
+        s_ok, err_ok, st_ok = _scrub_restricted_job_row("sync-all", json.dumps(out_ok), None, "ok")
+        s_fail, err_fail, st_fail = _scrub_restricted_job_row("sync-all", json.dumps(out_fail), None, "ok")
+        assert json.loads(s_ok)["sync_corporate_actions"] == json.loads(s_fail)["sync_corporate_actions"]
+        assert err_ok == err_fail and st_ok == st_fail
+    finally:
+        conn.close()
