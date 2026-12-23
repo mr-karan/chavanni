@@ -40,6 +40,7 @@ _ALWAYS_REFUSED_V4: tuple[ipaddress.IPv4Network, ...] = (
     ipaddress.IPv4Network("169.254.0.0/16"),  # Link-local (includes cloud IMDS 169.254.169.254/32)
     ipaddress.IPv4Network("192.0.0.0/24"),  # IETF protocol assignments
     ipaddress.IPv4Network("192.0.2.0/24"),  # TEST-NET-1 documentation
+    ipaddress.IPv4Network("192.88.99.0/24"),  # Deprecated 6to4 relay
     ipaddress.IPv4Network("198.18.0.0/15"),  # Benchmarking
     ipaddress.IPv4Network("198.51.100.0/24"),  # TEST-NET-2 documentation
     ipaddress.IPv4Network("203.0.113.0/24"),  # TEST-NET-3 documentation
@@ -49,6 +50,8 @@ _ALWAYS_REFUSED_V4: tuple[ipaddress.IPv4Network, ...] = (
 
 _ALWAYS_REFUSED_V6: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("::/128"),  # Unspecified
+    ipaddress.IPv6Network("::ffff:0:0/96"),  # IPv4-mapped (unwrapped above, defense in depth)
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),  # SIIT IPv4-translated (RFC 2765)
     ipaddress.IPv6Network("64:ff9b::/96"),  # NAT64 well-known prefix
     ipaddress.IPv6Network("64:ff9b:1::/48"),  # NAT64 local-use prefix
     ipaddress.IPv6Network("100::/64"),  # Discard-only
@@ -62,16 +65,19 @@ _ALWAYS_REFUSED_V6: tuple[ipaddress.IPv6Network, ...] = (
 # Networks allowed ONLY when `allow_local_address=True` (loopback, RFC1918 LAN, ULA, CGNAT/Tailscale).
 _ALLOWED_LOCAL_V4: tuple[ipaddress.IPv4Network, ...] = (
     ipaddress.IPv4Network("127.0.0.0/8"),
-    ipaddress.IPv4Network("10.0.0.0/8"),
-    ipaddress.IPv4Network("172.16.0.0/12"),
-    ipaddress.IPv4Network("192.168.0.0/16"),
-    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("10.0.0.0/8"),  # privacy-scan: allow
+    ipaddress.IPv4Network("172.16.0.0/12"),  # privacy-scan: allow
+    ipaddress.IPv4Network("192.168.0.0/16"),  # privacy-scan: allow
+    ipaddress.IPv4Network("100.64.0.0/10"),  # privacy-scan: allow
 )
 
 _ALLOWED_LOCAL_V6: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("::1/128"),
     ipaddress.IPv6Network("fc00::/7"),
 )
+
+_IPV4_COMPAT_V6 = ipaddress.IPv6Network("::/96")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
 
 _FORBIDDEN_CALLER_HEADERS: frozenset[str] = frozenset(
     {
@@ -88,7 +94,7 @@ _FORBIDDEN_CALLER_HEADERS: frozenset[str] = frozenset(
     }
 )
 
-_SUPPRESS_LOCAL = threading.local()
+_SUPPRESS_LOCAL = threading.local()  # privacy-scan: allow
 _TRANSPORT_LOGGERS: tuple[str, ...] = (
     "httpcore",
     "httpcore.connection",
@@ -366,6 +372,11 @@ def _classify_ip(ip_str: str, *, allow_local_address: bool) -> None:
         )
 
     # IPv6
+    if ip in _IPV4_COMPAT_V6 and ip != _LOOPBACK_V6:
+        raise SafeEgressPolicyError(
+            "ip_refused",
+            "Blocked: destination resolves to a disallowed network address.",
+        )
     for net in _ALWAYS_REFUSED_V6:
         if ip in net:
             raise SafeEgressPolicyError(
@@ -388,20 +399,54 @@ def _classify_ip(ip_str: str, *, allow_local_address: bool) -> None:
     )
 
 
+def _getaddrinfo_with_timeout(
+    host: str,
+    port: int,
+    timeout_s: float | None,
+) -> list[Any]:
+    if timeout_s is None:
+        return socket.getaddrinfo(
+            host, port, socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP
+        )
+    if timeout_s <= 0:
+        raise SafeEgressTimeoutError("Webhook DNS lookup timed out.")
+
+    result_box: list[Any] = []
+    err_box: list[BaseException] = []
+    done = threading.Event()
+
+    def _lookup() -> None:
+        try:
+            result_box.append(
+                socket.getaddrinfo(
+                    host, port, socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            err_box.append(exc)
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_lookup, name="egress-dns", daemon=True)
+    t.start()
+    if not done.wait(timeout=timeout_s):
+        raise SafeEgressTimeoutError("Webhook DNS lookup timed out.")
+    if err_box:
+        raise err_box[0]
+    return result_box[0]
+
+
 def resolve_and_validate_addresses(
     validated: ValidatedUrl,
     *,
     allow_local_address: bool,
+    timeout_s: float | None = None,
 ) -> list[tuple[int, int, int, tuple[Any, ...]]]:
-    """Resolve hostname once and validate EVERY returned address (fail-closed)."""
+    """Resolve hostname once (bounded by timeout_s) and validate EVERY returned address (fail-closed)."""
     try:
-        infos = socket.getaddrinfo(
-            validated.ascii_host,
-            validated.port,
-            socket.AF_UNSPEC,
-            socket.SOCK_STREAM,
-            socket.IPPROTO_TCP,
-        )
+        infos = _getaddrinfo_with_timeout(validated.ascii_host, validated.port, timeout_s)
+    except SafeEgressTimeoutError:
+        raise
     except socket.gaierror as exc:
         raise SafeEgressNetworkError(
             "dns_failed",
@@ -583,6 +628,7 @@ class _PinnedIPNetworkBackend(httpcore.NetworkBackend):
                 "Blocked: connection target did not match validated authority.",
             )
         last_err: OSError | None = None
+        saw_timeout = False
         for family, socktype, proto, sockaddr in self._targets:
             rem = self._deadline - time.monotonic()
             if rem <= 0:
@@ -603,11 +649,15 @@ class _PinnedIPNetworkBackend(httpcore.NetworkBackend):
                 )
             except TimeoutError as exc:
                 sock.close()
-                raise httpcore.ConnectTimeout("connect timed out") from exc
+                last_err = exc
+                saw_timeout = True
+                continue
             except OSError as exc:
                 sock.close()
                 last_err = exc
                 continue
+        if saw_timeout:
+            raise httpcore.ConnectTimeout("connect timed out") from last_err
         raise httpcore.ConnectError("could not connect to any validated address") from last_err
 
     def connect_unix_socket(
@@ -654,6 +704,7 @@ def safe_request(
     targets = resolve_and_validate_addresses(
         validated,
         allow_local_address=pol.allow_local_address,
+        timeout_s=min(pol.connect_timeout_s, max(0.001, deadline - time.monotonic())),
     )
 
     if time.monotonic() >= deadline:

@@ -165,3 +165,20 @@ def test_sample_mode_allows_local_run_but_refuses_webhook_routes(tmp_path):
     )
     assert client.post("/api/alerts/webhook/test").status_code == 400
     assert client.post("/api/alerts/webhook/resume").status_code == 400
+
+
+def test_put_webhook_non_https_returns_400_without_echoing_secret(tmp_path):
+    client, _cfg = _make_client(tmp_path)
+    secret_url = "http://example.com/hook?tok=DO_NOT_ECHO_SECRET_500"
+    resp = client.put(
+        "/api/alerts/webhook",
+        json={
+            "enabled": True,
+            "preset": "custom",
+            "min_severity": "warning",
+            "custom_url": secret_url,
+        },
+    )
+    assert resp.status_code == 400
+    assert "https://" in resp.json()["detail"]
+    assert "DO_NOT_ECHO_SECRET_500" not in resp.text

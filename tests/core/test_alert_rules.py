@@ -295,3 +295,75 @@ def test_rule5_corporate_action_review_and_notice_copy_and_dedup_dismiss(tmp_pat
         assert len(list_alert_rules(conn)) == 5
     finally:
         conn.close()
+
+
+def test_rule3_statement_prices_do_not_mask_missing_amfi_or_nps_feeds(tmp_path):
+    cfg, conn = _setup_db(tmp_path)
+    try:
+        now = "2026-03-10T00:00:00Z"
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Self', 1, ?)",
+                (now,),
+            )
+            acc_mf = int(
+                conn.execute(
+                    "INSERT INTO accounts (owner_pan, kind, institution, external_id, status, created_at) "
+                    "VALUES ('ABCDE1234F', 'mf_folio', 'CAMS', '123456', 'active', ?)",
+                    (now,),
+                ).lastrowid
+            )
+            acc_nps = int(
+                conn.execute(
+                    "INSERT INTO accounts (owner_pan, kind, institution, external_id, status, created_at) "
+                    "VALUES ('ABCDE1234F', 'nps', 'Protean', '110011001100', 'active', ?)",
+                    (now,),
+                ).lastrowid
+            )
+            inst_mf = int(
+                conn.execute(
+                    "INSERT INTO instruments (isin, name, kind) VALUES ('INF200K01VA8', 'PPFAS Flexi Cap', 'mutual_fund')"
+                ).lastrowid
+            )
+            inst_nps = int(
+                conn.execute(
+                    "INSERT INTO instruments (ticker, name, kind) VALUES ('SM008001', 'HDFC NPS Tier I E', 'nps')"
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO ledger_events (source_kind, dedup_key, event_type, trade_date, account_id, instrument_id, "
+                "quantity, price, amount, fees, detail, created_at) VALUES "
+                "('cas_cams', 'mf1', 'BUY', '2025-01-01', ?, ?, '100', '50', '5000', '0', '{}', ?)",
+                (acc_mf, inst_mf, now),
+            )
+            conn.execute(
+                "INSERT INTO ledger_events (source_kind, dedup_key, event_type, trade_date, account_id, instrument_id, "
+                "quantity, price, amount, fees, detail, created_at) VALUES "
+                "('nps_statement', 'nps1', 'BUY', '2025-01-01', ?, ?, '100', '30', '3000', '0', '{}', ?)",
+                (acc_nps, inst_nps, now),
+            )
+            # Fresh CAS and NPS statement prices (NOT amfi_nav / protean_nps_nav!)
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, price, source) VALUES (?, '2026-03-10', '60', 'cas_cams')",
+                (inst_mf,),
+            )
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, price, source) VALUES (?, '2026-03-10', '35', 'nps_statement')",
+                (inst_nps,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('nps_nav_feed_enabled', 'true', ?)",
+                (now,),
+            )
+
+        evaluate_alert_rules(conn, cfg, today=date(2026, 3, 10))
+        nav_alerts = [
+            a
+            for a in list_alerts(conn)["alerts"]
+            if a["rule_id"] == "price_feed_stale" and a["dedup_key"].startswith("price_feed_stale:sync-nav:")
+        ]
+        # Both AMFI and NPS must report unknown data date despite fresh statement prices!
+        assert len(nav_alerts) == 2
+        assert all(a["figure_unknown"] is True for a in nav_alerts)
+    finally:
+        conn.close()

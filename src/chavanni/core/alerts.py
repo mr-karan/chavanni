@@ -33,6 +33,7 @@ from chavanni.core.data_mode import read_active_mode
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.egress import (
     SafeEgressError,
+    SafeEgressPolicyError,
     SafeHttpPolicy,
     parse_and_validate_egress_url,
     safe_request,
@@ -522,9 +523,16 @@ def _encode_rfc2047_header(value: str) -> str:
         return f"=?utf-8?b?{b64}?="
 
 
+def _validate_egress_url_for_config(raw: str):
+    try:
+        return parse_and_validate_egress_url(raw)
+    except SafeEgressPolicyError as exc:
+        raise AlertValidationError(exc.safe_message) from exc
+
+
 def _validate_ntfy_server_url(raw: str) -> str:
     cleaned = raw.strip().rstrip("/")
-    validated = parse_and_validate_egress_url(cleaned)
+    validated = _validate_egress_url_for_config(cleaned)
     parsed = urlsplit(cleaned)
     if parsed.query or parsed.fragment:
         raise AlertValidationError("ntfy server URL must not include a query string or fragment.")
@@ -536,7 +544,7 @@ def _validate_ntfy_server_url(raw: str) -> str:
 
 def _validate_discord_url(raw: str) -> str:
     cleaned = raw.strip()
-    validated = parse_and_validate_egress_url(cleaned)
+    validated = _validate_egress_url_for_config(cleaned)
     parsed = urlsplit(cleaned)
     if validated.ascii_host not in _DISCORD_HOSTS:
         raise AlertValidationError("Discord webhook URL must use a discord.com host.")
@@ -549,7 +557,7 @@ def _validate_discord_url(raw: str) -> str:
 
 def _validate_slack_url(raw: str) -> str:
     cleaned = raw.strip()
-    validated = parse_and_validate_egress_url(cleaned)
+    validated = _validate_egress_url_for_config(cleaned)
     parsed = urlsplit(cleaned)
     if validated.ascii_host not in _SLACK_HOSTS:
         raise AlertValidationError("Slack webhook URL must use hooks.slack.com.")
@@ -1445,8 +1453,18 @@ def save_webhook_config(
             if enabled and not chat_id:
                 raise AlertValidationError("Telegram chat ID is required when webhook is enabled.")
             new_cfg["chat_id"] = chat_id
-            if chat_id != str(prev_cfg.get("chat_id") or ""):
+            prev_chat_id = str(prev_cfg.get("chat_id") or "")
+            chat_changed = chat_id != prev_chat_id
+            if chat_changed:
                 destination_changed = True
+            replacing_tok = bool(payload.get("telegram_bot_token")) or bool(
+                payload.get("clear_telegram_bot_token")
+            )
+            if (chat_changed or preset != prev_preset) and not reconfirm_credentials:
+                if SECRET_TELEGRAM_BOT_TOKEN in existing_secrets and not replacing_tok:
+                    raise AlertValidationError(
+                        "Changing the Telegram chat ID or preset requires replacing, clearing, or reconfirming the saved bot token."
+                    )
             if payload.get("clear_telegram_bot_token"):
                 secret_deletes.append(SECRET_TELEGRAM_BOT_TOKEN)
             elif payload.get("telegram_bot_token"):
@@ -1497,8 +1515,8 @@ def save_webhook_config(
                 secret_deletes.append(SECRET_NTFY_TOKEN)
             elif payload.get("ntfy_token"):
                 tok = str(payload["ntfy_token"]).strip()
-                if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in tok):
-                    raise AlertValidationError("ntfy token contains invalid control characters.")
+                if not tok.isascii() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in tok):
+                    raise AlertValidationError("ntfy token must contain printable ASCII characters only.")
                 secret_updates[SECRET_NTFY_TOKEN] = tok
 
             will_have_topic = (
@@ -1509,6 +1527,12 @@ def save_webhook_config(
                 raise AlertValidationError("ntfy topic is required when webhook is enabled.")
 
         elif preset == "discord":
+            replacing_url = bool(payload.get("discord_url")) or bool(payload.get("clear_discord_url"))
+            if preset != prev_preset and not reconfirm_credentials:
+                if SECRET_DISCORD_URL in existing_secrets and not replacing_url:
+                    raise AlertValidationError(
+                        "Switching to Discord requires replacing, clearing, or reconfirming the saved Discord webhook URL."
+                    )
             if payload.get("clear_discord_url"):
                 secret_deletes.append(SECRET_DISCORD_URL)
                 destination_changed = True
@@ -1524,6 +1548,12 @@ def save_webhook_config(
                 raise AlertValidationError("Discord webhook URL is required when webhook is enabled.")
 
         elif preset == "slack":
+            replacing_url = bool(payload.get("slack_url")) or bool(payload.get("clear_slack_url"))
+            if preset != prev_preset and not reconfirm_credentials:
+                if SECRET_SLACK_URL in existing_secrets and not replacing_url:
+                    raise AlertValidationError(
+                        "Switching to Slack requires replacing, clearing, or reconfirming the saved Slack webhook URL."
+                    )
             if payload.get("clear_slack_url"):
                 secret_deletes.append(SECRET_SLACK_URL)
                 destination_changed = True
@@ -1560,15 +1590,17 @@ def save_webhook_config(
                 secret_deletes.append(SECRET_CUSTOM_URL)
             elif payload.get("custom_url"):
                 url = str(payload["custom_url"]).strip()
-                parse_and_validate_egress_url(url)
+                _validate_egress_url_for_config(url)
                 secret_updates[SECRET_CUSTOM_URL] = url
 
             if payload.get("clear_custom_auth_header"):
                 secret_deletes.append(SECRET_CUSTOM_AUTH_HEADER)
             elif payload.get("custom_auth_header"):
                 val = str(payload["custom_auth_header"]).strip()
-                if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
-                    raise AlertValidationError("Custom auth header value contains invalid control characters.")
+                if not val.isascii() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
+                    raise AlertValidationError(
+                        "Custom auth header value must contain printable ASCII characters only."
+                    )
                 secret_updates[SECRET_CUSTOM_AUTH_HEADER] = val
 
             body_template = validate_custom_template(payload.get("body_template"), content_type)
@@ -1580,16 +1612,24 @@ def save_webhook_config(
             if enabled and not will_have_url:
                 raise AlertValidationError("Custom webhook URL is required when webhook is enabled.")
 
-        # Bind allow_local_address consent to the destination: reset to 0 on destination change
-        # unless the user explicitly passed allow_local_address=True in this same save.
-        if "allow_local_address" in payload and payload["allow_local_address"] is not None:
-            requested_local = bool(payload["allow_local_address"])
-        else:
-            requested_local = bool(prev["allow_local_address"])
-        if destination_changed and not payload.get("allow_local_address"):
+        # Bind allow_local_address consent to the destination:
+        # - Always 0 for cloud-only presets (telegram, discord, slack).
+        # - When destination changes while previously enabled, reset to 0 unless explicitly reconfirmed.
+        if preset in ("telegram", "discord", "slack"):
             allow_local = 0
         else:
-            allow_local = 1 if requested_local else 0
+            prev_local = bool(prev["allow_local_address"])
+            requested_local = (
+                bool(payload["allow_local_address"])
+                if ("allow_local_address" in payload and payload["allow_local_address"] is not None)
+                else prev_local
+            )
+            if destination_changed and prev_local and not reconfirm_credentials:
+                allow_local = 0
+            elif destination_changed and not payload.get("allow_local_address"):
+                allow_local = 0
+            else:
+                allow_local = 1 if requested_local else 0
 
         # Apply secret updates & deletes inside the same outer write_tx (nested savepoints).
         for k in secret_deletes:
@@ -1980,8 +2020,36 @@ def _finalize_claimed_delivery(
     next_attempt_at: str | None = None,
 ) -> bool:
     now_iso = _now_utc_iso()
-    delivered_at = now_iso if status == "delivered" else None
+    final_status = status
+    final_error = last_error
+    final_next = next_attempt_at
+
     with write_tx(conn):
+        if final_status == "pending":
+            live_wh = _get_webhook_row(conn)
+            live_alert = conn.execute(
+                """
+                SELECT a.state FROM alerts a
+                JOIN alert_deliveries d ON d.alert_id = a.id
+                WHERE d.id = ?
+                """,
+                (delivery_id,),
+            ).fetchone()
+            alert_state = str(live_alert["state"]) if live_alert is not None else "resolved"
+            if live_wh["paused_at"]:
+                final_status = "skipped_paused"
+                final_next = None
+                final_error = "Webhook delivery is paused after backup restore."
+            elif (
+                int(live_wh["config_revision"]) != config_revision
+                or not int(live_wh["enabled"])
+                or alert_state != "active"
+            ):
+                final_status = "cancelled"
+                final_next = None
+                final_error = "Cancelled: alert or webhook settings changed during delivery."
+
+        delivered_at = now_iso if final_status == "delivered" else None
         cur = conn.execute(
             """
             UPDATE alert_deliveries
@@ -1999,10 +2067,10 @@ def _finalize_claimed_delivery(
               AND config_revision = ?
             """,
             (
-                status,
+                final_status,
                 http_status,
-                last_error,
-                next_attempt_at,
+                final_error,
+                final_next,
                 delivered_at,
                 now_iso,
                 delivery_id,

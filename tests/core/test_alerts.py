@@ -141,7 +141,7 @@ def test_webhook_presets_destination_binding_and_ntfy_unicode_title(tmp_path, mo
                 "enabled": True,
                 "preset": "ntfy",
                 "min_severity": "info",
-                "server_url": "https://ntfy.local.test",
+                "server_url": "https://ntfy.example.test",
                 "ntfy_topic": "my-alerts",
                 "ntfy_token": "tk_secret_123",
                 "allow_local_address": True,
@@ -444,6 +444,123 @@ def test_log_redaction_masks_webhook_urls_without_letter_c():
 
     raw_sl = "https://hooks.slack.com/services/T11111/B22222/SecretToken333"
     assert "SecretToken333" not in redact_secrets(raw_sl)
+
+    # Percent-encoded webhook URL tokens must also be redacted.
+    enc_tg = "https://api.telegram.org/bot123456%3AAAHsecret_token_999/sendMessage"
+    red_enc_tg = redact_secrets(enc_tg)
+    assert "AAHsecret_token_999" not in red_enc_tg
+    assert "/bot[REDACTED]" in red_enc_tg
+
+    enc_dc = "https://discord.com/api/webhooks/123456/secret%5Ftoken"
+    red_enc_dc = redact_secrets(enc_dc)
+    assert "secret" not in red_enc_dc
+    assert "/api/webhooks/[REDACTED]" in red_enc_dc
+
+
+def test_inflight_transient_failure_cancelled_on_config_or_dismissal_change(tmp_path, monkeypatch):
+    cfg, conn = _make_cfg(tmp_path)
+    try:
+        save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "slack",
+                "min_severity": "info",
+                "slack_url": "https://hooks.slack.com/services/T000/B000/OLDTOKEN123",
+            },
+        )
+        ingest_alerts(
+            conn,
+            cfg,
+            [
+                AlertInput(
+                    source=BUILTIN_SOURCE,
+                    dedup_key="inflight1",
+                    rule_id="statement_stale",
+                    severity="warning",
+                    title="Inflight alert",
+                    body="Body",
+                )
+            ],
+        )
+
+        def fake_send_and_change_config(*_a, **_kw):
+            # While attempt 1 is in flight, user switches webhook destination!
+            c2 = connect_rw(cfg.db_path)
+            try:
+                save_webhook_config(
+                    c2,
+                    cfg,
+                    {
+                        "enabled": True,
+                        "preset": "slack",
+                        "min_severity": "info",
+                        "slack_url": "https://hooks.slack.com/services/T999/B999/NEWTOKEN999",
+                    },
+                )
+            finally:
+                c2.close()
+            return SafeHttpResponse(status_code=503, headers={}, body=b"unavailable")
+
+        monkeypatch.setattr("chavanni.core.alerts.safe_request", fake_send_and_change_config)
+        deliver_due_alerts(cfg)
+
+        # Must be cancelled (not re-queued as pending for the NEW destination!).
+        row = conn.execute("SELECT status, next_attempt_at FROM alert_deliveries").fetchone()
+        assert row["status"] == "cancelled"
+        assert row["next_attempt_at"] is None
+    finally:
+        conn.close()
+
+
+def test_cloud_presets_force_local_false_and_bind_credentials_across_presets(tmp_path):
+    cfg, conn = _make_cfg(tmp_path)
+    try:
+        # Cloud-only preset (telegram) forces allow_local_address=False even if requested True.
+        dto = save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "telegram",
+                "min_severity": "info",
+                "chat_id": "123456",
+                "telegram_bot_token": "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ123",
+                "allow_local_address": True,
+            },
+        )
+        assert dto["allow_local_address"] is False
+
+        # Changing Telegram chat_id with saved bot token requires replacement/clear/reconfirm.
+        with pytest.raises(AlertValidationError):
+            save_webhook_config(
+                conn,
+                cfg,
+                {
+                    "enabled": True,
+                    "preset": "telegram",
+                    "min_severity": "info",
+                    "chat_id": "999999",
+                },
+            )
+
+        # Non-ASCII ntfy token / custom auth header rejected at save time.
+        with pytest.raises(AlertValidationError):
+            save_webhook_config(
+                conn,
+                cfg,
+                {
+                    "enabled": True,
+                    "preset": "ntfy",
+                    "min_severity": "info",
+                    "server_url": "https://ntfy.sh",
+                    "ntfy_topic": "my-topic",
+                    "ntfy_token": "tok_₹_nonascii",
+                },
+            )
+    finally:
+        conn.close()
 
 
 def test_secret_decryption_failure_is_permanent_sanitized_error(tmp_path):

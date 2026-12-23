@@ -29,6 +29,7 @@ from chavanni.core.alerts import (
     snooze_alert,
 )
 from chavanni.core.data_mode import read_active_mode
+from chavanni.core.egress import SafeEgressPolicyError
 from chavanni.core.secrets import SecretKeyError
 from chavanni.web.auth import require_full_session
 from chavanni.web.routes.common import DbDep, get_config
@@ -56,9 +57,17 @@ _TEST_RATE_WINDOW_S = 60.0
 def _check_test_rate_limit(session_id: str) -> None:
     now = time.monotonic()
     with _TEST_RATE_LOCK:
+        # Prune expired buckets across sessions so disconnected sessions do not accumulate.
+        stale_keys: list[str] = []
+        for sid, q in _TEST_RATE_BUCKETS.items():
+            while q and now - q[0] > _TEST_RATE_WINDOW_S:
+                q.popleft()
+            if not q and sid != session_id:
+                stale_keys.append(sid)
+        for sid in stale_keys:
+            _TEST_RATE_BUCKETS.pop(sid, None)
+
         bucket = _TEST_RATE_BUCKETS.setdefault(session_id, deque())
-        while bucket and now - bucket[0] > _TEST_RATE_WINDOW_S:
-            bucket.popleft()
         if len(bucket) >= _TEST_RATE_LIMIT:
             raise HTTPException(
                 status_code=429,
@@ -223,6 +232,8 @@ def put_webhook_config(
         updated = save_webhook_config(conn, cfg, body.model_dump())
     except AlertValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SafeEgressPolicyError as exc:
+        raise HTTPException(status_code=400, detail=exc.safe_message) from exc
     except SecretKeyError as exc:
         raise HTTPException(
             status_code=500,

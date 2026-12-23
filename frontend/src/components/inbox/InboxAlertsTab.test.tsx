@@ -135,4 +135,39 @@ describe("InboxAlertsTab", () => {
       expect(screen.getByText(/Delivered \(HTTP 200\)/i)).toBeTruthy();
     });
   });
+
+  it("resets allow_local_address when ntfy server URL changes and shows reconfirm checkbox", async () => {
+    const ntfyDto = {
+      ...sampleWebhookDto,
+      preset: "ntfy" as const,
+      server_url: "https://ntfy.example.test",
+      allow_local_address: true,
+      has_telegram_bot_token: false,
+      has_ntfy_topic: true,
+      has_ntfy_token: true,
+    };
+    mockApiJson
+      .mockResolvedValueOnce(sampleAlertsResponse)
+      .mockResolvedValueOnce(ntfyDto);
+
+    render(
+      <QualityUiContext.Provider value={{ privacy: false, navigate: vi.fn() }}>
+        <InboxAlertsTab privacy={false} />
+      </QualityUiContext.Provider>
+    );
+
+    await screen.findByText(/112A headroom left/);
+    await userEvent.click(screen.getByRole("button", { name: /Phone webhook/i }));
+
+    const localBox = (await screen.findByLabelText(
+      /Allow local or private network address/i
+    )) as HTMLInputElement;
+    expect(localBox.checked).toBe(true);
+    expect(screen.getByLabelText(/Reconfirm reusing saved credentials/i)).toBeTruthy();
+
+    const serverInput = screen.getByPlaceholderText("https://ntfy.sh");
+    await userEvent.clear(serverInput);
+    await userEvent.type(serverInput, "https://ntfy.other.test");
+    expect(localBox.checked).toBe(false);
+  });
 });

@@ -142,7 +142,11 @@ def test_forbidden_caller_headers_rejected():
         "ff02::1",
         "240.0.0.1",
         "255.255.255.255",
+        "192.88.99.1",
         "::ffff:169.254.169.254",
+        "::127.0.0.1",
+        "::169.254.169.254",
+        "::ffff:0:169.254.169.254",
     ],
 )
 def test_always_refused_ips_blocked_even_with_allow_local(monkeypatch, ip_str):
@@ -161,7 +165,7 @@ def test_always_refused_ips_blocked_even_with_allow_local(monkeypatch, ip_str):
 
 @pytest.mark.parametrize(
     "ip_str",
-    ["127.0.0.1", "::1", "10.0.0.5", "192.168.1.10", "100.64.0.10", "fc00::1", "::ffff:127.0.0.1"],
+    ["127.0.0.1", "::1", "10.0.0.5", "192.168.1.10", "100.64.0.10", "fc00::1", "::ffff:127.0.0.1"],  # privacy-scan: allow
 )
 def test_local_addresses_require_explicit_opt_in(monkeypatch, ip_str):
     family = socket.AF_INET6 if ":" in ip_str else socket.AF_INET
@@ -171,7 +175,7 @@ def test_local_addresses_require_explicit_opt_in(monkeypatch, ip_str):
         "getaddrinfo",
         lambda *_a, **_kw: [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)],
     )
-    v = parse_and_validate_egress_url("https://ntfy.local.test/topic")
+    v = parse_and_validate_egress_url("https://ntfy.example.test/topic")
     with pytest.raises(SafeEgressPolicyError):
         resolve_and_validate_addresses(v, allow_local_address=False)
     targets = resolve_and_validate_addresses(v, allow_local_address=True)
@@ -190,6 +194,19 @@ def test_mixed_public_and_private_dns_answer_rejected(monkeypatch):
     v = parse_and_validate_egress_url("https://dual.example.test/hook")
     with pytest.raises(SafeEgressPolicyError):
         resolve_and_validate_addresses(v, allow_local_address=False)
+
+
+def test_slow_dns_lookup_bounded_by_timeout(monkeypatch):
+    def slow_getaddrinfo(*_a, **_kw):
+        time.sleep(0.6)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    v = parse_and_validate_egress_url("https://slowdns.example.test/hook")
+    t0 = time.monotonic()
+    with pytest.raises(SafeEgressTimeoutError):
+        resolve_and_validate_addresses(v, allow_local_address=False, timeout_s=0.15)
+    assert time.monotonic() - t0 < 0.5
 
 
 def test_real_tls_sni_cert_verification_redirect_and_debug_log_suppression(

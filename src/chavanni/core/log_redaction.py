@@ -55,6 +55,7 @@ START_SIGNIN_MASK = "chvs_***"
 _TELEGRAM_BOT_URL = re.compile(r"/bot\d+:[A-Za-z0-9_-]+")
 _DISCORD_WEBHOOK_URL = re.compile(r"/api/webhooks/\d+/[A-Za-z0-9_-]+")
 _SLACK_WEBHOOK_URL = re.compile(r"/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+")
+_WEBHOOK_URL_CHARS = frozenset(string.ascii_letters + string.digits + "_-:/%")
 _PRAN_CHARS = frozenset(string.ascii_letters + string.digits + " .-")
 _KNOWN_PRANS_LOCK = threading.Lock()
 _KNOWN_PRANS: set[str] = set()
@@ -406,9 +407,27 @@ def redact_secrets(text: str) -> str:
     """
     out = text
     if "/" in out or "%" in out:
-        out = _TELEGRAM_BOT_URL.sub("/bot[REDACTED]", out)
-        out = _DISCORD_WEBHOOK_URL.sub("/api/webhooks/[REDACTED]", out)
-        out = _SLACK_WEBHOOK_URL.sub("/services/[REDACTED]", out)
+        out = _mask_spans(
+            out,
+            _TELEGRAM_BOT_URL,
+            "/bot[REDACTED]",
+            need_decode=True,
+            allowed_decode_chars=_WEBHOOK_URL_CHARS,
+        )
+        out = _mask_spans(
+            out,
+            _DISCORD_WEBHOOK_URL,
+            "/api/webhooks/[REDACTED]",
+            need_decode=True,
+            allowed_decode_chars=_WEBHOOK_URL_CHARS,
+        )
+        out = _mask_spans(
+            out,
+            _SLACK_WEBHOOK_URL,
+            "/services/[REDACTED]",
+            need_decode=True,
+            allowed_decode_chars=_WEBHOOK_URL_CHARS,
+        )
     # A token starts with lowercase `c` (`%63`, or double-encoded with the hex digits themselves
     # encoded). Only skip the expensive decoding passes when there is no `%` and no `c`/`C` at all.
     if "%" not in out and "c" not in out and "C" not in out:

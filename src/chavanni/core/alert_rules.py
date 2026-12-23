@@ -36,6 +36,7 @@ from chavanni.core.analytics.data_health import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, write_tx
+from chavanni.core.feeds.nps import NPS_NAV_SOURCE
 from chavanni.core.jobs import latest_feed_data_date, latest_feed_run
 from chavanni.core.ledger.engine import (
     compute_holdings,
@@ -511,18 +512,30 @@ def _capture_feed_snapshot(conn: sqlite3.Connection, settings: Mapping[str, str]
         if run.status == "failed":
             failed_jobs.add(job_name)
 
+    nps_run = latest_feed_run(conn, "sync-nps-nav")
+    if nps_run.status == "failed":
+        failed_jobs.add("sync-nps-nav")
+
     amfi_row = conn.execute(
         """
         SELECT MAX(p.as_of) AS d FROM prices p
         JOIN instruments i ON i.id = p.instrument_id
-        WHERE i.kind = 'mutual_fund'
+        WHERE i.kind = 'mutual_fund' AND p.source = 'amfi_nav'
         """
     ).fetchone()
     nps_row = conn.execute(
         """
         SELECT MAX(p.as_of) AS d FROM prices p
         JOIN instruments i ON i.id = p.instrument_id
-        WHERE i.kind = 'nps'
+        WHERE i.kind = 'nps' AND p.source = ?
+        """,
+        (NPS_NAV_SOURCE,),
+    ).fetchone()
+    nps_job_row = conn.execute(
+        """
+        SELECT summary FROM job_runs
+        WHERE job_name = 'sync-nps-nav' AND status = 'ok'
+        ORDER BY id DESC LIMIT 1
         """
     ).fetchone()
 
@@ -534,10 +547,23 @@ def _capture_feed_snapshot(conn: sqlite3.Connection, settings: Mapping[str, str]
         except ValueError:
             return None
 
+    nps_job_d: date | None = None
+    if nps_job_row and nps_job_row["summary"]:
+        try:
+            nps_sum = json.loads(str(nps_job_row["summary"]))
+            if isinstance(nps_sum, dict):
+                nps_job_d = _parse_d(nps_sum.get("data_date"))
+        except ValueError:
+            nps_job_d = None
+
+    nps_price_d = _parse_d(nps_row["d"] if nps_row else None)
+    nps_candidates = [d for d in (nps_price_d, nps_job_d) if d is not None]
+    nps_effective_d = max(nps_candidates) if nps_candidates else None
+
     return _FeedSnapshot(
         data_dates=data_dates,
         amfi_data_date=_parse_d(amfi_row["d"] if amfi_row else None),
-        nps_data_date=_parse_d(nps_row["d"] if nps_row else None),
+        nps_data_date=nps_effective_d,
         failed_jobs=failed_jobs,
         nps_feed_enabled=settings.get("nps_nav_feed_enabled", "false") == "true",
     )
@@ -616,15 +642,16 @@ def _eval_price_feed_stale(
             if not has_mf and not has_nps:
                 continue
             if has_mf and has_nps:
-                # Check AMFI and NPS separately so one fresh feed cannot mask the other.
+                # Check AMFI and NPS strictly independently (never fall back AMFI to merged sync-nav).
                 _check_one(
                     job_name="sync-nav",
                     sub_key="sync-nav:amfi",
                     label="AMFI daily NAVs",
-                    data_date=feed_snap.amfi_data_date or feed_snap.data_dates.get("sync-nav"),
+                    data_date=feed_snap.amfi_data_date,
                 )
+                nps_job = "sync-nps-nav" if "sync-nps-nav" in feed_snap.failed_jobs else "sync-nav"
                 _check_one(
-                    job_name="sync-nav",
+                    job_name=nps_job,
                     sub_key="sync-nav:nps",
                     label="NPS daily NAVs",
                     data_date=feed_snap.nps_data_date,
@@ -637,11 +664,12 @@ def _eval_price_feed_stale(
                     data_date=feed_snap.amfi_data_date or feed_snap.data_dates.get("sync-nav"),
                 )
             else:
+                nps_job = "sync-nps-nav" if "sync-nps-nav" in feed_snap.failed_jobs else "sync-nav"
                 _check_one(
-                    job_name="sync-nav",
+                    job_name=nps_job,
                     sub_key="sync-nav:nps",
                     label="NPS daily NAVs",
-                    data_date=feed_snap.nps_data_date or feed_snap.data_dates.get("sync-nav"),
+                    data_date=feed_snap.nps_data_date,
                 )
         elif job_name == "sync-bhavcopy":
             if not (held_kinds & {"equity", "etf", "sgb"}):

@@ -807,6 +807,11 @@ export const App: React.FC = () => {
     [refreshData]
   );
 
+  const handleAlertsStatus = useCallback((count: number, version: string) => {
+    setPolledActiveAlertCount(count);
+    if (version) setPolledAlertsVersion(version);
+  }, []);
+
   const qualityUi = useMemo(
     () => ({ privacy, navigate: navigateQualityPath }),
     [privacy, navigateQualityPath]
@@ -1448,10 +1453,7 @@ export const App: React.FC = () => {
                 setPolledPendingReviewCount(count);
                 if (version) setPolledReviewQueueVersion(version);
               }}
-              onAlertsStatus={(count, version) => {
-                setPolledActiveAlertCount(count);
-                if (version) setPolledAlertsVersion(version);
-              }}
+              onAlertsStatus={handleAlertsStatus}
               privacy={privacy}
               sampleMode={dataMode === "sample"}
               onNavigateSettings={() => setTab("settings")}

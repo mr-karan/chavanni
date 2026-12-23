@@ -795,7 +795,10 @@ export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
                   <select
                     aria-label="Webhook preset"
                     value={whPreset}
-                    onChange={(e) => setWhPreset(e.target.value as WebhookPreset)}
+                    onChange={(e) => {
+                      setWhPreset(e.target.value as WebhookPreset);
+                      setWhAllowLocal(false);
+                    }}
                     className="border border-[var(--cv-rule)] rounded-[2px] px-2 py-1 bg-[var(--cv-surface-raised)]"
                   >
                     <option value="telegram">Telegram</option>
@@ -874,7 +877,10 @@ export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
                     <input
                       type="url"
                       value={whServerUrl}
-                      onChange={(e) => setWhServerUrl(e.target.value)}
+                      onChange={(e) => {
+                        setWhServerUrl(e.target.value);
+                        setWhAllowLocal(false);
+                      }}
                       placeholder="https://ntfy.sh"
                       className="border border-[var(--cv-rule)] rounded-[2px] px-2 py-1.5 bg-[var(--cv-surface-raised)]"
                     />
@@ -1014,7 +1020,10 @@ export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
                         type="password"
                         autoComplete="off"
                         value={customUrl}
-                        onChange={(e) => setCustomUrl(e.target.value)}
+                        onChange={(e) => {
+                          setCustomUrl(e.target.value);
+                          setWhAllowLocal(false);
+                        }}
                         placeholder={webhook?.has_custom_url ? "••••••••" : "https://..."}
                         className="border border-[var(--cv-rule)] rounded-[2px] px-2 py-1.5 bg-[var(--cv-surface-raised)]"
                       />
@@ -1098,18 +1107,24 @@ export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
               )}
 
               <div className="space-y-1.5 pt-1 text-[12px]">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={whAllowLocal}
-                    onChange={(e) => setWhAllowLocal(e.target.checked)}
-                  />
-                  <span>
-                    Allow local or private network address (e.g. self-hosted ntfy over LAN/Tailscale
-                    HTTPS)
-                  </span>
-                </label>
                 {(whPreset === "ntfy" || whPreset === "custom") && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={whAllowLocal}
+                      onChange={(e) => setWhAllowLocal(e.target.checked)}
+                    />
+                    <span>
+                      Allow local or private network address (e.g. self-hosted ntfy over LAN/Tailscale
+                      HTTPS)
+                    </span>
+                  </label>
+                )}
+                {((whPreset === "telegram" && webhook?.has_telegram_bot_token) ||
+                  (whPreset === "ntfy" && (webhook?.has_ntfy_topic || webhook?.has_ntfy_token)) ||
+                  (whPreset === "discord" && webhook?.has_discord_url) ||
+                  (whPreset === "slack" && webhook?.has_slack_url) ||
+                  (whPreset === "custom" && webhook?.has_custom_auth_header)) && (
                   <label className="flex items-center gap-2 cursor-pointer text-[var(--cv-ink-muted)]">
                     <input
                       type="checkbox"
