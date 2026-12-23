@@ -365,8 +365,13 @@ def test_v8_migration_scrubs_history_files_and_preserves_links(tmp_path: Path) -
     conn.execute(
         "INSERT INTO review_items (kind, state, producer, producer_label, title, summary, content_sha256, "
         "payload_json, sources_json, owner_choices_json, created_at, updated_at) "
-        "VALUES ('statement', 'pending', 'p', 'P', ?, '', 'x', ?, '[]', ?, '2026-01-01', '2026-01-01')",
-        (f"for {PAN_A}", json.dumps({"statement": {"detected_pan": PAN_A}}), json.dumps({"pan_confirmations": {"k": PAN_A}})),
+        "VALUES ('statement', 'pending', 'p', 'P', ?, '', 'x', ?, ?, ?, '2026-01-01', '2026-01-01')",
+        (
+            f"for {PAN_A}",
+            json.dumps({"statement": {"detected_pan": PAN_A}}),
+            json.dumps([{"evidence": f"statement for {PAN_A}"}]),
+            json.dumps({"pan_confirmations": {"k": PAN_A}}),
+        ),
     )
     conn.execute(
         "INSERT INTO review_item_files (review_item_id, filename, media_type, raw_size_bytes, "

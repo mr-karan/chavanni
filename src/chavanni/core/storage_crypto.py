@@ -35,9 +35,6 @@ _BACKUP_HEADER = struct.Struct(">II")
 
 _CONFIG_BY_DB: dict[Path, Any] = {}
 _LAST_CONFIG: Any = None
-_KEY_BY_CONN_ID: dict[int, StorageKey] = {}
-
-
 class StorageKeyError(RuntimeError):
     """Raised when the installation key cannot be loaded or decrypted safely."""
 
@@ -335,7 +332,7 @@ def _remember_key(conn: sqlite3.Connection, key: StorageKey | None) -> None:
     try:
         conn._chavanni_storage_key = key
     except AttributeError:
-        _KEY_BY_CONN_ID[id(conn)] = key
+        pass
 
 
 def storage_key_for_conn(conn: sqlite3.Connection, *, create: bool = False) -> StorageKey | None:
@@ -376,10 +373,12 @@ def _conn_has_encrypted_data(conn: sqlite3.Connection) -> bool:
             return True
         if "review_item_files" in tables:
             for row in conn.execute(
-                "SELECT content_blob FROM review_item_files WHERE content_blob IS NOT NULL LIMIT 20"
+                "SELECT content_blob FROM review_item_files WHERE content_blob IS NOT NULL"
             ):
                 if bytes(row[0]).startswith(BLOB_MAGIC):
                     return True
+        import json
+
         for table, columns in (
             ("import_commits", ("content",)),
             ("user_actions", ("content",)),
@@ -391,10 +390,15 @@ def _conn_has_encrypted_data(conn: sqlite3.Connection) -> bool:
             for column in columns:
                 if column not in cols:
                     continue
-                if conn.execute(
-                    f"SELECT 1 FROM {table} WHERE {column} LIKE ? LIMIT 1", ("%enc:v1:%",)
-                ).fetchone():
-                    return True
+                for row in conn.execute(
+                    f"SELECT {column} FROM {table} WHERE {column} LIKE ?", ("%enc:v1:%",)
+                ).fetchall():
+                    try:
+                        parsed = json.loads(str(row[0]))
+                    except (TypeError, ValueError):
+                        continue
+                    if _find_encrypted_text(parsed) is not None:
+                        return True
     except sqlite3.Error:
         return False
     return False

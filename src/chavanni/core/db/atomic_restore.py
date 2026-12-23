@@ -692,6 +692,9 @@ def install_state_atomically(
     if legacy_key is not None:
         try:
             validate_key_against_db_bytes(legacy_key, state.db_bytes)
+            for content in safe_imports.values():
+                if content.startswith(RAW_MAGIC):
+                    legacy_key.decrypt_raw(content)
         except StorageKeyError as exc:
             raise RestoreError(
                 "The backup's encrypted data does not match its master key. Nothing was changed."

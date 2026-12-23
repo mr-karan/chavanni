@@ -755,7 +755,7 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
                 (new_text, new_sha, new_checksum, int(row["seq"])),
             )
         for table, cols in (
-            ("review_items", ("payload_json", "owner_choices_json")),
+            ("review_items", ("payload_json", "owner_choices_json", "sources_json", "applied_result_json")),
         ):
             for row in conn.execute(f"SELECT id, {', '.join(cols)} FROM {table}").fetchall():
                 updates = []
@@ -808,6 +808,12 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
                     )
         # Old action account-state snapshots held plaintext PANs; hydrate maps them through
         # pan_db_value on replay, so no extra rewrite is needed.
+        # Mark page cleanup pending inside this same transaction, so a crash before the
+        # VACUUM/checkpoint/file sweep below can always resume it on the next run.
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (PAN_CLEANUP_MARKER, now_ist().isoformat()),
+        )
     finally:
         if trigger is not None and trigger[0]:
             conn.execute(str(trigger[0]))
@@ -1109,10 +1115,6 @@ def _migrate(
                 pass  # cleanup only; never hide the migration's own outcome
 
     if start < 9 <= int(conn.execute("PRAGMA user_version").fetchone()[0]):
-        conn.execute(
-            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, '1', ?)",
-            (PAN_CLEANUP_MARKER, now_ist().isoformat()),
-        )
         _run_pan_cleanup(conn, db_path, key)
     conn.execute("PRAGMA foreign_keys = ON")
     current = int(conn.execute("PRAGMA user_version").fetchone()[0])
