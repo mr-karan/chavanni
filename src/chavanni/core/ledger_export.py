@@ -371,14 +371,30 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
                     row["pan"] = pan_map.get(str(row["pan"]), row["pan"])
         elif table == "import_commits":
             for row in row_dicts:
-                text = str(row.get("content") or "")
-                if key is not None:
-                    try:
-                        obj = key.unprotect_obj(json.loads(text))
-                        obj = _restore_tokens(obj)
-                        text = json.dumps(obj)
-                    except (TypeError, ValueError, RuntimeError):
-                        pass
+                raw_text = str(row.get("content") or "")
+                if content_checksum(raw_text) != str(row["content_sha"]) or commit_checksum(
+                    int(row["seq"]),
+                    int(row["import_file_id"]),
+                    str(row["instruments"]),
+                    str(row["content_sha"]),
+                ) != str(row["checksum"]):
+                    raise RuntimeError(
+                        "The stored import history is damaged and cannot be exported."
+                    )
+                try:
+                    parsed = json.loads(raw_text)
+                    if key is not None:
+                        parsed = key.unprotect_obj(parsed)
+                    elif "enc:v1:" in raw_text:
+                        raise RuntimeError(
+                            "The stored import history is encrypted and the master key is unavailable."
+                        )
+                    obj = _restore_tokens(parsed)
+                    text = json.dumps(obj)
+                except (ValueError, RuntimeError) as exc:
+                    raise RuntimeError(
+                        f"Could not read the stored import history for export: {exc}"
+                    ) from exc
                 row["content"] = text
                 row["content_sha"] = content_checksum(text)
                 row["checksum"] = commit_checksum(
@@ -386,14 +402,31 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
                 )
         elif table == "user_actions":
             for row in row_dicts:
-                text = str(row.get("content") or "")
-                if key is not None:
-                    try:
-                        obj = key.unprotect_obj(json.loads(text))
-                        obj = _restore_tokens(obj)
-                        text = json.dumps(obj)
-                    except (TypeError, ValueError, RuntimeError):
-                        pass
+                raw_text = str(row.get("content") or "")
+                if content_checksum(raw_text) != str(row["content_sha"]) or action_checksum(
+                    int(row["seq"]),
+                    int(row["after_commit"]),
+                    str(row["kind"]),
+                    row["instrument_id"],
+                    str(row["content_sha"]),
+                ) != str(row["checksum"]):
+                    raise RuntimeError(
+                        "The stored user actions are damaged and cannot be exported."
+                    )
+                try:
+                    parsed = json.loads(raw_text)
+                    if key is not None:
+                        parsed = key.unprotect_obj(parsed)
+                    elif "enc:v1:" in raw_text:
+                        raise RuntimeError(
+                            "The stored user actions are encrypted and the master key is unavailable."
+                        )
+                    obj = _restore_tokens(parsed)
+                    text = json.dumps(obj)
+                except (ValueError, RuntimeError) as exc:
+                    raise RuntimeError(
+                        f"Could not read the stored user actions for export: {exc}"
+                    ) from exc
                 row["content"] = text
                 row["content_sha"] = content_checksum(text)
                 row["checksum"] = action_checksum(
@@ -2214,6 +2247,7 @@ def commit_ledger_export(
             from chavanni.core.storage_crypto import require_storage_key_for_conn
 
             key = require_storage_key_for_conn(conn, create=True)
+            archive_pans = [str(row["pan"]).strip().upper() for row in tables["pans"]]
             pan_rows_import = []
             pan_identity: dict[str, str] = {}
             full_by_token: dict[str, str] = {}
@@ -2232,9 +2266,21 @@ def commit_ledger_export(
                     "UPDATE pans SET pan_masked = ?, pan_enc = ? WHERE pan = ?",
                     (mask_pan(full), key.encrypt_pan(token, full), token),
                 )
+            from chavanni.core.storage_crypto import PAN_PATTERN
+
+            def _safe_external_id(value: object) -> str:
+                text = str(value or "")
+                if not PAN_PATTERN.search(text):
+                    return text
+                return PAN_PATTERN.sub(
+                    lambda match: key.pan_token(match.group(0).upper()), text
+                )
+
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:
                 row["superseded_by"] = None
+                if row.get("external_id"):
+                    row["external_id"] = _safe_external_id(row["external_id"])
                 if row.get("owner_pan"):
                     row["owner_pan"] = pan_identity.get(
                         str(row["owner_pan"]).strip().upper(),
@@ -2255,7 +2301,17 @@ def commit_ledger_export(
                 TABLE_COLUMNS["account_links.csv"],
                 tables["account_links"],
             )
-            _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
+            import_files_rows = []
+            from chavanni.core.log_redaction import mask_pans_in_filename
+
+            for row in tables["import_files"]:
+                rec = dict(row)
+                rec["filename"] = mask_pans_in_filename(rec.get("filename", ""), archive_pans)
+                rec["summary"] = mask_pans_in_filename(rec.get("summary", ""), archive_pans)
+                import_files_rows.append(rec)
+            _insert_rows(
+                conn, "import_files", TABLE_COLUMNS["import_files.csv"], import_files_rows
+            )
             _insert_rows(
                 conn,
                 "import_file_coverage",
@@ -2269,6 +2325,10 @@ def commit_ledger_export(
                     rec["pan"] = pan_identity.get(
                         str(rec["pan"]).strip().upper(),
                         pan_db_value(conn, str(rec["pan"])),
+                    )
+                if rec.get("account_external_id"):
+                    rec["account_external_id"] = _safe_external_id(
+                        rec["account_external_id"]
                     )
                 skipped_rows.append(rec)
             _insert_rows(

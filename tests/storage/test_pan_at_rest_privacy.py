@@ -135,6 +135,8 @@ def test_encrypted_review_payload_and_file_roundtrip(tmp_path: Path) -> None:
         # A statement submitted by an agent can contain a PAN that is not yet in `pans`.
         statement = {
             "format": "statement-v1",
+            "title": "enc:v1:example",
+            "notes": "enc:v1:example too",
             "events": [
                 {
                     "account": "F-1",
@@ -152,13 +154,19 @@ def test_encrypted_review_payload_and_file_roundtrip(tmp_path: Path) -> None:
             ],
         }
         enqueue_statement(
-            conn, statement=statement, producer="agent", producer_label="Agent", title="Statement"
+            conn,
+            statement=statement,
+            producer="agent",
+            producer_label="Agent",
+            title="enc:v1:example",
         )
         item = conn.execute("SELECT id FROM review_items WHERE kind = 'statement'").fetchone()[0]
         raw_content = conn.execute("SELECT payload_json FROM review_items WHERE id = ?", (item,)).fetchone()[0]
         assert OTHER_PAN not in raw_content
         preview = preview_review_item(conn, cfg, int(item))
         assert preview["statement_preview"].accounts[0].detected_pan == OTHER_PAN
+        detail = get_review_item(conn, int(item))
+        assert detail["title"] == "enc:v1:example"
 
         # File uploads are stored encrypted and previewable.
         token_id, _, _ = create_mcp_token(
@@ -351,8 +359,8 @@ def test_v8_migration_scrubs_history_files_and_preserves_links(tmp_path: Path) -
     conn.execute(
         "INSERT INTO skipped_conflicts (import_file_id, pan, account_kind, account_institution, "
         "account_external_id, incoming_fingerprint, ledger_fingerprint, created_at) "
-        "VALUES (1, ?, 'demat', 'CDSL', '1208160012345678', 'a', 'b', '2026-01-01')",
-        (PAN_A,),
+        "VALUES (1, ?, 'demat', 'CDSL', ?, 'a', 'b', '2026-01-01')",
+        (PAN_A, f"acct-{PAN_A}"),
     )
     conn.execute(
         "INSERT INTO review_items (kind, state, producer, producer_label, title, summary, content_sha256, "
@@ -416,3 +424,226 @@ def test_v8_migration_scrubs_history_files_and_preserves_links(tmp_path: Path) -
     pre = list((cfg.backups_dir / "pre-migration").glob("*.db"))
     assert pre and all(is_encrypted_backup_bytes(p.read_bytes()) for p in pre)
     assert not _scan_bytes_for(cfg.backups_dir, PAN_A.encode())
+
+
+def test_mapped_pan_column_is_not_used_as_an_account_identifier() -> None:
+    from chavanni.core.ingest.parsers.mapped import analyze_mapping
+
+    raw = (
+        b"Date,Type,Name,ISIN,Quantity,Price,PAN\n"
+        b"15-04-2025,BUY,Test Ltd,INE000A01011,10,100,ABCDE1234F\n"
+    )
+    plan = analyze_mapping(None, raw, "trades.csv")
+    pan_col = next(col for col in plan["columns"] if col["name"] == "PAN")
+    assert pan_col["field"] == "ignore"
+    assert pan_col["suggested_field"] == "ignore"
+
+
+def test_web_review_preview_reads_encrypted_agent_statement(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from chavanni.web.app import create_app
+    from chavanni.web.auth import create_session, session_cookie_name
+
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        statement = {
+            "format": "statement-v1",
+            "events": [
+                {
+                    "account": "F-9",
+                    "pan": OTHER_PAN,
+                    "institution": "Broker",
+                    "kind": "equity",
+                    "isin": "INE000A01011",
+                    "name": "Test Ltd",
+                    "event_type": "BUY",
+                    "trade_date": "2025-01-01",
+                    "quantity": "1",
+                    "price": "10",
+                    "amount": "10",
+                }
+            ],
+        }
+        enqueue_statement(
+            conn, statement=statement, producer="agent", producer_label="Agent", title="Encrypted"
+        )
+        item_id = int(conn.execute("SELECT id FROM review_items").fetchone()[0])
+        session = create_session(conn, scope="full")
+        assert OTHER_PAN not in str(
+            conn.execute("SELECT payload_json FROM review_items WHERE id = ?", (item_id,)).fetchone()[0]
+        )
+    finally:
+        conn.close()
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), session.session_id)
+    resp = client.post(
+        f"/api/review-items/{item_id}/preview",
+        json={},
+        headers={"Origin": "https://localhost"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["statement_preview"]["unconfirmed_accounts"][0]["detected_pan"] == OTHER_PAN
+
+
+def _tiny_v8_db(cfg: Config, *, account_external_id: str, history: str | None = None) -> sqlite3.Connection:
+    db = cfg.db_path
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    conn.execute("PRAGMA journal_mode = WAL")
+    for sql_file in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(sql_file.name.split("_", 1)[0]) >= 9:
+            continue
+        conn.executescript(sql_file.read_text(encoding="utf-8"))
+    conn.execute("PRAGMA user_version = 8")
+    conn.execute(
+        "INSERT INTO pans (pan, pan_id, label, is_primary, created_at) "
+        "VALUES (?, 'p123456789012', 'A', 1, '2026-01-01')",
+        (PAN_A,),
+    )
+    conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, status, created_at) "
+        "VALUES ('demat', 'Broker', ?, ?, 'active', '2026-01-01')",
+        (account_external_id, PAN_A),
+    )
+    conn.execute(
+        "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) "
+        "VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'old.csv', 'v', "
+        "'chavanni_csv', '2026-01-01', 'committed', '{}')"
+    )
+    if history is not None:
+        conn.execute(
+            "INSERT INTO import_commits (seq, import_file_id, instruments, content, content_sha, checksum) "
+            "VALUES (1, 1, '[]', ?, ?, ?)",
+            (history, content_checksum(history), commit_checksum(1, 1, "[]", content_checksum(history))),
+        )
+    conn.commit()
+    return conn
+
+
+def test_v8_migration_scrubs_mapped_account_identifier(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    conn = _tiny_v8_db(cfg, account_external_id=f"acct-{PAN_A}")
+    conn.close()
+    migrate(cfg.db_path, backups_dir=cfg.backups_dir)
+    conn = connect_rw(cfg.db_path)
+    try:
+        ext = str(conn.execute("SELECT external_id FROM accounts").fetchone()[0])
+        assert ext != f"acct-{PAN_A}" and PAN_A not in ext
+        assert ext.startswith("acct-pt-")
+        assert not _scan_bytes_for(cfg.db_path, PAN_A.encode())
+    finally:
+        conn.close()
+
+
+def test_v8_migration_refuses_damaged_history_without_rewriting(tmp_path: Path) -> None:
+    from chavanni.core.db.migrate import MigrationError
+
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    history = json.dumps({"statement": {"detected_pan": PAN_A}})
+    conn = _tiny_v8_db(cfg, account_external_id="A1", history=history)
+    conn.execute("UPDATE import_commits SET checksum = 'bad'")
+    conn.commit()
+    conn.close()
+    with pytest.raises(MigrationError, match="damaged"):
+        migrate(cfg.db_path, backups_dir=cfg.backups_dir, backup=False)
+    check = sqlite3.connect(str(cfg.db_path))
+    try:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert PAN_A in str(check.execute("SELECT content FROM import_commits").fetchone()[0])
+    finally:
+        check.close()
+
+
+def test_v8_migration_refuses_existing_encrypted_secrets_without_matching_key(
+    tmp_path: Path,
+) -> None:
+    from chavanni.core.db.migrate import MigrationError
+
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    conn = _tiny_v8_db(cfg, account_external_id="A1")
+    conn.execute(
+        "INSERT INTO secrets (name, nonce, ciphertext, updated_at) VALUES ('s', ?, ?, '2026-01-01')",
+        (b"n" * 12, b"c" * 32),
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(MigrationError, match="Cannot safely use"):
+        migrate(cfg.db_path, backups_dir=cfg.backups_dir, backup=False)
+    check = sqlite3.connect(str(cfg.db_path))
+    try:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert PAN_A in str(check.execute("SELECT pan FROM pans").fetchone()[0])
+    finally:
+        check.close()
+
+
+def test_v8_full_backup_without_master_key_restores_with_generated_key(tmp_path: Path) -> None:
+    from chavanni.core.db.full_backup import create_full_backup_file, restore_full_backup
+    from chavanni.core.ledger.engine import load_ledger
+
+    src = Config.load(data_dir=tmp_path / "src" / "data", config_dir=tmp_path / "src" / "cfg")
+    src.ensure_dirs()
+    conn = _tiny_v8_db(src, account_external_id="A1")
+    conn.close()
+    src.imports_dir.mkdir(parents=True, exist_ok=True)
+    raw = f"%PDF-1.4 old raw {PAN_A}".encode()
+    (src.imports_dir / ("b" * 64)).write_bytes(raw)
+    assert not (src.config_dir / "master.key").exists()
+    backup = tmp_path / "old.chavanni-backup"
+    sconn = sqlite3.connect(str(src.db_path))
+    try:
+        create_full_backup_file(src, sconn, "a long passphrase", backup)
+    finally:
+        sconn.close()
+
+    fresh = Config.load(data_dir=tmp_path / "fresh" / "data", config_dir=tmp_path / "fresh" / "cfg")
+    restore_full_backup(fresh, backup, "a long passphrase")
+    assert (fresh.config_dir / "master.key").is_file()
+    fconn = connect_rw(fresh.db_path)
+    try:
+        ledger = load_ledger(fconn)
+        assert set(ledger.pans) == {PAN_A}
+    finally:
+        fconn.close()
+    assert read_raw_file(
+        fresh.imports_dir / ("b" * 64), StorageKey((fresh.config_dir / "master.key").read_bytes())
+    ) == raw
+    assert not _scan_bytes_for(fresh.db_path, PAN_A.encode())
+
+
+def test_saved_mapping_that_maps_a_pan_column_to_account_is_tokenised(tmp_path: Path) -> None:
+    from chavanni.core.ingest.parsers.mapped import analyze_mapping
+
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        raw = (
+            b"Date,Type,Name,ISIN,Quantity,Price,PAN\n"
+            b"15-04-2025,BUY,Test Ltd,INE000A01011,10,100,ABCDE1234F\n"
+        )
+        plan = analyze_mapping(conn, raw, "trades.csv")
+        mapping = dict(plan["mapping"])
+        mapping["fields"] = list(mapping["fields"])
+        mapping["fields"][-1] = "account"
+        mapping["kind"] = "shares_etf"
+        mapping["account_name"] = "Broker"
+        prev = preview_import(conn, raw, "trades.csv", mapping=mapping)
+        commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations={u.account_key: PAN_A for u in prev.unconfirmed_accounts},
+        )
+        ext = str(conn.execute("SELECT external_id FROM accounts").fetchone()[0])
+        assert PAN_A not in ext and ext.startswith("pt-")
+        assert _scan_db_strings(conn, {PAN_A}) == []
+        assert not _scan_bytes_for(cfg.db_path, PAN_A.encode())
+    finally:
+        conn.close()

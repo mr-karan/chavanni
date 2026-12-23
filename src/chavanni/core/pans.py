@@ -164,6 +164,21 @@ def decrypt_pan_value(conn: sqlite3.Connection, value: str | None) -> str | None
     return mapping.get(str(value), str(value))
 
 
+def safe_account_external_id(conn: sqlite3.Connection, value: object) -> str:
+    """Replace any PAN-shaped account identifier with the keyed token (never store a PAN)."""
+    from chavanni.core.storage_crypto import PAN_PATTERN, validated_optional_key_for_conn
+
+    text = str(value or "")
+    if not PAN_PATTERN.search(text):
+        return text
+    key = validated_optional_key_for_conn(conn)
+    if key is None:
+        from chavanni.core.storage_crypto import mask_pan_text
+
+        return mask_pan_text(text)
+    return PAN_PATTERN.sub(lambda match: key.pan_token(match.group(0).upper()), text)
+
+
 def protected_pan_text(conn: sqlite3.Connection, text: str) -> str:
     """Mask any PAN-shaped text for storage in non-replay history text fields."""
     from chavanni.core.storage_crypto import mask_pan_text

@@ -23,7 +23,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -152,26 +152,9 @@ def validate_db_bytes(db_bytes: bytes, label: str) -> tuple[int, int]:
 
 
 def _db_has_encrypted_pans(db_bytes: bytes) -> bool:
-    try:
-        conn = sqlite3.connect(":memory:")
-        try:
-            conn.deserialize(db_bytes)
-            tables = {
-                str(r[0])
-                for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-            }
-            if "pans" not in tables:
-                return False
-            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(pans)")}
-            if "pan_enc" not in cols:
-                return False
-            return bool(
-                conn.execute("SELECT 1 FROM pans WHERE pan_enc IS NOT NULL LIMIT 1").fetchone()
-            )
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return False
+    from chavanni.core.storage_crypto import db_has_encrypted_content
+
+    return db_has_encrypted_content(db_bytes)
 
 
 def _existing_data_present(config: Config) -> bool:
@@ -674,9 +657,20 @@ def install_state_atomically(
             "The backup contains encrypted secrets but no master key, so they could not be read. "
             "Nothing was changed."
         )
-    if _db_has_encrypted_pans(state.db_bytes) and state.config_files.get("master.key") is None:
+    from chavanni.core.storage_crypto import (
+        RAW_MAGIC,
+        StorageKey,
+        StorageKeyError,
+        validate_key_against_db_bytes,
+    )
+
+    has_encrypted_content = _db_has_encrypted_pans(state.db_bytes)
+    has_encrypted_imports = any(
+        content.startswith(RAW_MAGIC) for content in safe_imports.values()
+    )
+    if (has_encrypted_content or has_encrypted_imports) and state.config_files.get("master.key") is None:
         raise RestoreError(
-            "The backup contains encrypted PANs but no master key, so they could not be read. "
+            "The backup contains encrypted data but no master key, so it could not be read. "
             "Nothing was changed."
         )
     if _existing_data_present(config) and not allow_overwrite:
@@ -686,19 +680,22 @@ def install_state_atomically(
         )
 
     restored_master = state.config_files.get("master.key")
-    if restored_master is not None:
-        from chavanni.core.storage_crypto import RAW_MAGIC, StorageKey
-
-        legacy_key = StorageKey(bytes(restored_master))
-    elif source_version < SCHEMA_VERSION:
-        from chavanni.core.secrets import ensure_master_key
-        from chavanni.core.storage_crypto import RAW_MAGIC, StorageKey
-
-        legacy_key = StorageKey(ensure_master_key(config))
-    else:
-        from chavanni.core.storage_crypto import RAW_MAGIC
-
-        legacy_key = None
+    if restored_master is None and (
+        source_version < SCHEMA_VERSION
+        or any(not content.startswith(RAW_MAGIC) for content in safe_imports.values())
+    ):
+        restored_master = os.urandom(32)
+        state = replace(
+            state, config_files={**state.config_files, "master.key": restored_master}
+        )
+    legacy_key = StorageKey(bytes(restored_master)) if restored_master is not None else None
+    if legacy_key is not None:
+        try:
+            validate_key_against_db_bytes(legacy_key, state.db_bytes)
+        except StorageKeyError as exc:
+            raise RestoreError(
+                "The backup's encrypted data does not match its master key. Nothing was changed."
+            ) from exc
     imports: dict[str, bytes] = {}
     for rel, content in safe_imports.items():
         if legacy_key is not None and not content.startswith(RAW_MAGIC):
@@ -777,19 +774,11 @@ def install_state_atomically(
             _write_private_file(staged_db, state.db_bytes)
             if source_version < SCHEMA_VERSION:
                 try:
-                    from chavanni.core.secrets import ensure_master_key
-                    from chavanni.core.storage_crypto import StorageKey
-
-                    restored_key_bytes = state.config_files.get("master.key")
-                    if restored_key_bytes is not None:
-                        restore_key = StorageKey(bytes(restored_key_bytes))
-                    else:
-                        restore_key = StorageKey(ensure_master_key(config))
                     migrate(
                         staged_db,
                         backup=False,
                         report_path=config.db_path,
-                        storage_key=restore_key,
+                        storage_key=legacy_key,
                     )
                 except MigrationError as exc:
                     raise RestoreError(

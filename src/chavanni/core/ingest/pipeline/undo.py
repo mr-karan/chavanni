@@ -68,10 +68,11 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
     rows of the instruments being replayed. Every file starts out undone: the replay commits the
     surviving ones again. No ledger rows, snapshots or stored content are copied.
     """
-    db = sqlite3.connect(":memory:", isolation_level=None)
-    db.row_factory = sqlite3.Row
+    from chavanni.core.db.connect import _KeyedConnection
     from chavanni.core.storage_crypto import copy_key_context
 
+    db = sqlite3.connect(":memory:", isolation_level=None, factory=_KeyedConnection)
+    db.row_factory = sqlite3.Row
     copy_key_context(conn, db)
     db.execute("PRAGMA foreign_keys = ON")
     for sql_file in sorted(migrations.MIGRATIONS_DIR.glob("*.sql")):

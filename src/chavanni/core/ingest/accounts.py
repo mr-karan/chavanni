@@ -1270,6 +1270,10 @@ def resolve_account(
     keeps joint accounts working, and for files accounts whose owner was changed after an earlier
     file named this person; a single holder is refused otherwise.
     """
+    from chavanni.core.pans import safe_account_external_id
+
+    if acc.external_id:
+        acc = replace(acc, external_id=safe_account_external_id(conn, acc.external_id))
     manual = source_kind == "manual"
     chosen = confirmed_pan.strip().upper() if confirmed_pan else None
     detected = acc.detected_pan.strip().upper() if acc.detected_pan else None

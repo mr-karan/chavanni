@@ -488,6 +488,25 @@ def check_backup_file(source: Path, config: Config | None = None) -> None:
         except OSError as exc:
             raise RestoreError(f"Could not copy {source} for checking ({exc}).") from exc
         _inspect(staged, source)
+        staged_bytes = staged.read_bytes()
+        from chavanni.core.storage_crypto import (
+            StorageKeyError,
+            db_has_encrypted_content,
+            validate_key_against_db_bytes,
+        )
+
+        if key is None:
+            if db_has_encrypted_content(staged_bytes):
+                raise RestoreError(
+                    "This backup contains encrypted data and needs this installation's master key."
+                )
+        else:
+            try:
+                validate_key_against_db_bytes(key, staged_bytes)
+            except StorageKeyError as exc:
+                raise RestoreError(
+                    "This backup's encrypted data does not match this installation's master key."
+                ) from exc
 
 
 def _primary_code(exc: sqlite3.Error) -> int:
@@ -646,10 +665,23 @@ def restore_database(
     lock_cm = db_lock.exclusive() if db_lock is not None else database_access_lock(config, exclusive=True)
     with lock_cm:
         with tempfile.TemporaryDirectory(dir=config.data_dir, prefix=".restore-") as tmp:
-            from chavanni.core.secrets import SecretKeyError, ensure_master_key, load_master_key
-            from chavanni.core.storage_crypto import BACKUP_MAGIC, StorageKey
+            from chavanni.core.secrets import (
+                SecretKeyError,
+                ensure_master_key,
+                load_master_key,
+                master_key_path,
+            )
+            from chavanni.core.storage_crypto import (
+                BACKUP_MAGIC,
+                StorageKey,
+                StorageKeyError,
+                db_has_encrypted_content,
+                validate_key_against_db_bytes,
+            )
 
-            head = source.open("rb").read(len(BACKUP_MAGIC))
+            with source.open("rb") as head_fh:
+                head = head_fh.read(len(BACKUP_MAGIC))
+            restore_key: StorageKey | None = None
             if head.startswith(BACKUP_MAGIC):
                 try:
                     restore_key = StorageKey(load_master_key(config))
@@ -659,13 +691,62 @@ def restore_database(
                         f"Restore it on the original installation, or restore a full backup that "
                         f"contains the key. {_NOTHING_CHANGED}"
                     ) from exc
+                try:
+                    staged = _stage(source, Path(tmp), key=restore_key)
+                except OSError as exc:
+                    raise RestoreError(
+                        f"Could not copy {source} for checking ({exc}). {_NOTHING_CHANGED}"
+                    ) from exc
+                source_version = _inspect(staged, source)
+                try:
+                    validate_key_against_db_bytes(restore_key, staged.read_bytes())
+                except StorageKeyError as exc:
+                    raise RestoreError(
+                        "The backup's encrypted data does not match this installation's master "
+                        f"key. {_NOTHING_CHANGED}"
+                    ) from exc
             else:
-                restore_key = StorageKey(ensure_master_key(config))
-            try:
-                staged = _stage(source, Path(tmp), key=restore_key)
-            except OSError as exc:
-                raise RestoreError(f"Could not copy {source} for checking ({exc}). {_NOTHING_CHANGED}") from exc
-            source_version = _inspect(staged, source)
+                try:
+                    staged = _stage(source, Path(tmp))
+                except OSError as exc:
+                    raise RestoreError(
+                        f"Could not copy {source} for checking ({exc}). {_NOTHING_CHANGED}"
+                    ) from exc
+                source_version = _inspect(staged, source)
+                staged_bytes = staged.read_bytes()
+                has_encrypted = db_has_encrypted_content(staged_bytes)
+                key_path = master_key_path(config)
+                if has_encrypted:
+                    if not key_path.exists() and not key_path.is_symlink():
+                        raise RestoreError(
+                            "This backup contains encrypted data and needs this installation's "
+                            "master key. Restore it on the original installation, or use a full "
+                            f"backup that contains the key. {_NOTHING_CHANGED}"
+                        )
+                    try:
+                        restore_key = StorageKey(load_master_key(config))
+                    except SecretKeyError as exc:
+                        raise RestoreError(
+                            "Could not read this installation's master key. "
+                            f"{_NOTHING_CHANGED}"
+                        ) from exc
+                    try:
+                        validate_key_against_db_bytes(restore_key, staged_bytes)
+                    except StorageKeyError as exc:
+                        raise RestoreError(
+                            "This backup's encrypted data does not match this installation's "
+                            f"master key. {_NOTHING_CHANGED}"
+                        ) from exc
+                elif key_path.exists() or key_path.is_symlink():
+                    try:
+                        restore_key = StorageKey(load_master_key(config))
+                    except SecretKeyError as exc:
+                        raise RestoreError(
+                            "Could not read this installation's master key. "
+                            f"{_NOTHING_CHANGED}"
+                        ) from exc
+                elif source_version < SCHEMA_VERSION:
+                    restore_key = StorageKey(ensure_master_key(config))
             if source_version < SCHEMA_VERSION:
                 try:
                     migrate(staged, backup=False, report_path=live, storage_key=restore_key)

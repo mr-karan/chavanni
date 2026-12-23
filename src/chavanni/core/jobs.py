@@ -59,10 +59,15 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
 
     ensure_private_dir(daily_dir)
     ensure_private_dir(monthly_dir)
-    from chavanni.core.secrets import ensure_master_key
-    from chavanni.core.storage_crypto import StorageKey
+    from chavanni.core.storage_crypto import (
+        StorageKeyError,
+        validate_or_create_key_for_config,
+    )
 
-    storage_key = StorageKey(ensure_master_key(config))
+    try:
+        storage_key = validate_or_create_key_for_config(config, conn)
+    except StorageKeyError as exc:
+        raise BackupError(str(exc)) from exc
 
     def _write(src, target):
         return write_checked_backup(src, target, key=storage_key)

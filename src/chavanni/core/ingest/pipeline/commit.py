@@ -1866,9 +1866,9 @@ def _store_commit(
         "force_reparse": force_reparse,
     }
     assert seq == next_seq(conn, "import_commits")
-    from chavanni.core.storage_crypto import storage_key_for_conn
+    from chavanni.core.storage_crypto import validated_optional_key_for_conn
 
-    key = storage_key_for_conn(conn, create=False)
+    key = validated_optional_key_for_conn(conn)
     instruments = json.dumps(sorted(set(instrument_ids.values())))
     text = json.dumps(key.protect_obj(content) if key is not None else content)
     sha = content_checksum(text)

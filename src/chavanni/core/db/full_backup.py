@@ -288,27 +288,24 @@ def decrypt_payload(data: bytes, passphrase: str) -> bytes:
 
 def _read_master_key_for_backup(config: Config, conn: sqlite3.Connection) -> bytes | None:
     key_path = master_key_path(config)
+    from chavanni.core.storage_crypto import (
+        StorageKey,
+        StorageKeyError,
+        _conn_has_encrypted_data,
+        validate_key_against_conn,
+    )
+
     if key_path.exists() or key_path.is_symlink():
         try:
-            return load_master_key(config)
-        except SecretKeyError as exc:
+            master = load_master_key(config)
+            validate_key_against_conn(StorageKey(master), conn)
+            return master
+        except (SecretKeyError, StorageKeyError) as exc:
             raise BackupError(str(exc)) from exc
-    secret_count = int(conn.execute("SELECT count(*) FROM secrets").fetchone()[0])
-    if secret_count:
+    if _conn_has_encrypted_data(conn):
         raise BackupError(
-            f"Master key not found at {key_path}, but the database has {secret_count} encrypted "
-            "secret(s). A complete backup needs the master key; restore or create it first."
-        )
-    try:
-        encrypted_pans = int(
-            conn.execute("SELECT count(*) FROM pans WHERE pan_enc IS NOT NULL").fetchone()[0]
-        )
-    except sqlite3.Error:
-        encrypted_pans = 0
-    if encrypted_pans:
-        raise BackupError(
-            f"Master key not found at {key_path}, but the database has {encrypted_pans} encrypted "
-            "PAN(s). A complete backup needs the master key; restore or create it first."
+            f"Master key not found at {key_path}, but the database has encrypted data. "
+            "A complete backup needs the matching master key; restore it first."
         )
     return None
 
@@ -434,6 +431,37 @@ def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes
     return buf.getvalue()
 
 
+def _validate_contents_key(contents: FullBackupContents) -> None:
+    from chavanni.core.db.atomic_restore import _db_has_encrypted_pans
+    from chavanni.core.storage_crypto import (
+        RAW_MAGIC,
+        StorageKey,
+        StorageKeyError,
+        validate_key_against_db_bytes,
+    )
+
+    encrypted_imports = any(
+        content.startswith(RAW_MAGIC) for content in contents.imports.values()
+    )
+    if (_db_has_encrypted_pans(contents.db_bytes) or encrypted_imports) and contents.master_key is None:
+        raise RestoreError(
+            "The backup contains encrypted data but no master key, so it could not be read. "
+            "Nothing was changed."
+        )
+    if contents.master_key is None:
+        return
+    key = StorageKey(contents.master_key)
+    try:
+        validate_key_against_db_bytes(key, contents.db_bytes)
+        for content in contents.imports.values():
+            if content.startswith(RAW_MAGIC):
+                key.decrypt_raw(content)
+    except StorageKeyError as exc:
+        raise RestoreError(
+            "The backup's encrypted data does not match its master key. Nothing was changed."
+        ) from exc
+
+
 def verify_full_backup_bytes(encrypted: bytes, passphrase: str) -> FullBackupContents:
     """Read a finished backup back with the same checks the restore performs."""
     payload = decrypt_payload(encrypted, passphrase)
@@ -449,13 +477,7 @@ def verify_full_backup_bytes(encrypted: bytes, passphrase: str) -> FullBackupCon
             "The backup contains encrypted secrets but no master key, so they could not be read. "
             "Nothing was changed."
         )
-    from chavanni.core.db.atomic_restore import _db_has_encrypted_pans
-
-    if _db_has_encrypted_pans(contents.db_bytes) and contents.master_key is None:
-        raise RestoreError(
-            "The backup contains encrypted PANs but no master key, so they could not be read. "
-            "Nothing was changed."
-        )
+    _validate_contents_key(contents)
     return contents
 
 
@@ -638,13 +660,7 @@ def prepare_full_backup_state(
             "The backup contains encrypted secrets but no master key, so they could not be read. "
             "Nothing was changed."
         )
-    from chavanni.core.db.atomic_restore import _db_has_encrypted_pans
-
-    if _db_has_encrypted_pans(contents.db_bytes) and contents.master_key is None:
-        raise RestoreError(
-            "The backup contains encrypted PANs but no master key, so they could not be read. "
-            "Nothing was changed."
-        )
+    _validate_contents_key(contents)
     if validate_config and contents.config_toml is not None:
         try:
             validate_config_toml_bytes(contents.config_toml, label=f"{source}:config.toml")

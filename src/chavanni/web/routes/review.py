@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import sqlite3
 from collections.abc import Mapping
 from typing import Any
@@ -37,6 +36,7 @@ from chavanni.core.review_queue import (
     approve_review_item,
     get_review_item,
     list_review_items,
+    load_review_json,
     preview_review_item,
     reject_review_item,
     reopen_review_item,
@@ -95,7 +95,7 @@ def _statement_account_key_maps(
     ).fetchone()
     if row is None or str(row["kind"]) != "statement":
         return {}, {}, {}, {}
-    payload = json.loads(row["payload_json"])
+    payload = load_review_json(conn, row["payload_json"], {})
     int_to_opq: dict[str, str] = {}
     opq_to_int: dict[str, str] = {}
     grp_int_to_opq: dict[str, str] = {}

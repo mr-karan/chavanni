@@ -122,6 +122,10 @@ def _store_json(conn: sqlite3.Connection, obj: Any) -> str:
     return _canonical_json(key.protect_obj(obj))
 
 
+def load_review_json(conn: sqlite3.Connection, text: Any, default: Any = None) -> Any:
+    return _load_json(conn, text, default)
+
+
 def _load_json(conn: sqlite3.Connection, text: Any, default: Any = None) -> Any:
     if text is None or text == "":
         return default
@@ -348,18 +352,19 @@ def enqueue_statement(
         )
 
 
-def _write_import_file_atomically(config: Config, file_sha: str, raw_bytes: bytes) -> None:
+def _write_import_file_atomically(
+    config: Config, conn: sqlite3.Connection, file_sha: str, raw_bytes: bytes
+) -> None:
     """Persist encrypted raw statement bytes to `config.imports_dir / file_sha` (0600)."""
     from chavanni.core.data_mode import guard_sample_write
-    from chavanni.core.secrets import ensure_master_key
-    from chavanni.core.storage_crypto import StorageKey, read_raw_file
+    from chavanni.core.storage_crypto import read_raw_file, validate_or_create_key_for_config
 
     actual_sha = hashlib.sha256(raw_bytes).hexdigest()
     if actual_sha != file_sha:
         raise IngestionError("File integrity check failed before persisting raw statement.")
     config.ensure_dirs()
     dest = guard_sample_write(config, config.imports_dir / file_sha)
-    key = StorageKey(ensure_master_key(config))
+    key = validate_or_create_key_for_config(config, conn)
     if dest.exists() and not dest.is_symlink():
         try:
             if hashlib.sha256(read_raw_file(dest, key)).hexdigest() == file_sha:
@@ -814,7 +819,7 @@ def submit_external_file(
                         ):
                             raise _AutoApplyRollbackError("commit_unexpected_skip")
                         try:
-                            _write_import_file_atomically(config, file_sha256, raw_bytes)
+                            _write_import_file_atomically(config, conn, file_sha256, raw_bytes)
                         except Exception as exc:  # noqa: BLE001
                             raise _AutoApplyRollbackError("file_persist_failed") from exc
                         committed_import_id = res.import_file_id
@@ -2328,7 +2333,7 @@ def approve_review_item(
                         "producer_label": str(row["producer_label"]),
                     },
                 )
-                _write_import_file_atomically(config, imp_preview.file_sha256, raw_bytes)
+                _write_import_file_atomically(config, conn, imp_preview.file_sha256, raw_bytes)
                 conn.execute(
                     "UPDATE review_submissions SET import_file_id = ? WHERE review_item_id = ?",
                     (outcome.result.import_file_id, item_id),

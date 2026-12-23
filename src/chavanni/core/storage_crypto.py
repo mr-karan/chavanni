@@ -42,6 +42,17 @@ class StorageKeyError(RuntimeError):
     """Raised when the installation key cannot be loaded or decrypted safely."""
 
 
+def _is_encrypted_text(value: str) -> bool:
+    if not value.startswith(ENC_TEXT_PREFIX):
+        return False
+    body = value[len(ENC_TEXT_PREFIX) :]
+    try:
+        raw = base64.b64decode(body.encode("ascii"), altchars=b"-_", validate=True)
+    except (ValueError, UnicodeEncodeError):
+        return False
+    return len(raw) >= 12 + 16
+
+
 def register_config(config: Any) -> None:
     """Remember which config belongs to a database path so connections can pick up its key."""
     global _LAST_CONFIG
@@ -133,19 +144,19 @@ class StorageKey:
         return ENC_TEXT_PREFIX + base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
 
     def decrypt_text(self, text: str) -> str:
-        if not text.startswith(ENC_TEXT_PREFIX):
+        if not _is_encrypted_text(text):
             return text
         try:
-            raw = base64.urlsafe_b64decode(text[len(ENC_TEXT_PREFIX) :].encode("ascii"))
+            raw = base64.b64decode(
+                text[len(ENC_TEXT_PREFIX) :].encode("ascii"), altchars=b"-_", validate=True
+            )
             nonce, ciphertext = raw[:12], raw[12:]
             return AESGCM(self.content_key).decrypt(nonce, ciphertext, b"text-v1").decode("utf-8")
         except (ValueError, InvalidTag, UnicodeDecodeError) as exc:
             raise StorageKeyError("Could not decrypt a stored record.") from exc
 
     def protect_text(self, text: str, *, always: bool = False) -> str:
-        if text.startswith(ENC_TEXT_PREFIX):
-            return text
-        if always or PAN_PATTERN.search(text):
+        if always or PAN_PATTERN.search(text) or text.startswith(ENC_TEXT_PREFIX):
             return self.encrypt_text(text)
         return text
 
@@ -331,9 +342,6 @@ def storage_key_for_conn(conn: sqlite3.Connection, *, create: bool = False) -> S
     key = getattr(conn, "_chavanni_storage_key", None)
     if isinstance(key, StorageKey):
         return key
-    key = _KEY_BY_CONN_ID.get(id(conn))
-    if isinstance(key, StorageKey):
-        return key
     db_path: Path | None = None
     try:
         row = conn.execute("PRAGMA database_list").fetchone()
@@ -349,25 +357,249 @@ def storage_key_for_conn(conn: sqlite3.Connection, *, create: bool = False) -> S
     return key
 
 
+def _conn_has_encrypted_data(conn: sqlite3.Connection) -> bool:
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    except sqlite3.Error:
+        return False
+    try:
+        if "pans" in tables:
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(pans)")}
+            if "pan_enc" in cols and conn.execute(
+                "SELECT 1 FROM pans WHERE pan_enc IS NOT NULL LIMIT 1"
+            ).fetchone():
+                return True
+        if "secrets" in tables and conn.execute("SELECT 1 FROM secrets LIMIT 1").fetchone():
+            return True
+        if "review_item_files" in tables:
+            for row in conn.execute(
+                "SELECT content_blob FROM review_item_files WHERE content_blob IS NOT NULL LIMIT 20"
+            ):
+                if bytes(row[0]).startswith(BLOB_MAGIC):
+                    return True
+        for table, columns in (
+            ("import_commits", ("content",)),
+            ("user_actions", ("content",)),
+            ("review_items", ("payload_json", "owner_choices_json", "sources_json", "applied_result_json")),
+        ):
+            if table not in tables:
+                continue
+            cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column not in cols:
+                    continue
+                if conn.execute(
+                    f"SELECT 1 FROM {table} WHERE {column} LIKE ? LIMIT 1", ("%enc:v1:%",)
+                ).fetchone():
+                    return True
+    except sqlite3.Error:
+        return False
+    return False
+
+
+def _find_encrypted_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value if _is_encrypted_text(value) else None
+    if isinstance(value, list):
+        for item in value:
+            found = _find_encrypted_text(item)
+            if found is not None:
+                return found
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found = _find_encrypted_text(key) or _find_encrypted_text(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _decrypt_all_encrypted_text(key: StorageKey, value: Any) -> None:
+    if isinstance(value, str):
+        key.decrypt_text(value)
+    elif isinstance(value, list):
+        for item in value:
+            _decrypt_all_encrypted_text(key, item)
+    elif isinstance(value, dict):
+        for dict_key, item in value.items():
+            _decrypt_all_encrypted_text(key, dict_key)
+            _decrypt_all_encrypted_text(key, item)
+
+
+def validate_key_against_conn(key: StorageKey, conn: sqlite3.Connection) -> None:
+    """Refuse a key that does not decrypt every encrypted record already in this database."""
+    import json
+
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        if "pans" in tables:
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(pans)")}
+            if "pan_enc" in cols:
+                for row in conn.execute(
+                    "SELECT pan, pan_enc FROM pans WHERE pan_enc IS NOT NULL"
+                ).fetchall():
+                    key.decrypt_pan(str(row[0]), bytes(row[1]))
+        if "secrets" in tables:
+            for row in conn.execute(
+                "SELECT name, nonce, ciphertext FROM secrets"
+            ).fetchall():
+                try:
+                    AESGCM(key.master).decrypt(
+                        bytes(row[1]), bytes(row[2]), str(row[0]).encode("utf-8")
+                    )
+                except InvalidTag as exc:
+                    raise StorageKeyError(
+                        "The installation master key does not match the encrypted secrets in this database."
+                    ) from exc
+        if "review_item_files" in tables:
+            for row in conn.execute(
+                "SELECT content_blob FROM review_item_files WHERE content_blob IS NOT NULL"
+            ).fetchall():
+                blob = bytes(row[0])
+                if blob.startswith(BLOB_MAGIC):
+                    key.decrypt_blob(blob)
+        for table, columns in (
+            ("import_commits", ("content",)),
+            ("user_actions", ("content",)),
+            ("review_items", ("payload_json", "owner_choices_json", "sources_json", "applied_result_json")),
+        ):
+            if table not in tables:
+                continue
+            cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column not in cols:
+                    continue
+                for row in conn.execute(
+                    f"SELECT {column} FROM {table} WHERE {column} LIKE ?", ("%enc:v1:%",)
+                ).fetchall():
+                    try:
+                        parsed = json.loads(str(row[0]))
+                    except (TypeError, ValueError):
+                        continue
+                    _decrypt_all_encrypted_text(key, parsed)
+    except sqlite3.Error:
+        return
+
+def validate_key_against_db_bytes(key: StorageKey, db_bytes: bytes) -> None:
+    import sqlite3 as _sqlite3
+
+    if (
+        len(db_bytes) >= 20
+        and db_bytes.startswith(b"SQLite format 3\x00")
+        and (db_bytes[18] == 2 or db_bytes[19] == 2)
+    ):
+        patched = bytearray(db_bytes)
+        patched[18] = 1
+        patched[19] = 1
+        db_bytes = bytes(patched)
+    conn = _sqlite3.connect(":memory:")
+    try:
+        conn.deserialize(db_bytes)
+        validate_key_against_conn(key, conn)
+    finally:
+        conn.close()
+
+
+def db_has_encrypted_content(db_bytes: bytes) -> bool:
+    import sqlite3 as _sqlite3
+
+    if (
+        len(db_bytes) >= 20
+        and db_bytes.startswith(b"SQLite format 3\x00")
+        and (db_bytes[18] == 2 or db_bytes[19] == 2)
+    ):
+        patched = bytearray(db_bytes)
+        patched[18] = 1
+        patched[19] = 1
+        db_bytes = bytes(patched)
+    conn = _sqlite3.connect(":memory:")
+    try:
+        conn.deserialize(db_bytes)
+        return _conn_has_encrypted_data(conn)
+    finally:
+        conn.close()
+
+
+def validate_or_create_key_for_config(config: Any, conn: sqlite3.Connection) -> StorageKey:
+    """Load and verify the config key, or create one only when no encrypted data exists."""
+    from chavanni.core.secrets import ensure_master_key, load_master_key
+
+    path = master_key_file(config)
+    if path.exists() or path.is_symlink():
+        try:
+            master = load_master_key(config)
+        except Exception as exc:
+            raise StorageKeyError(str(exc)) from exc
+        key = StorageKey(master)
+        validate_key_against_conn(key, conn)
+        return key
+    if _conn_has_encrypted_data(conn):
+        raise StorageKeyError(
+            f"Master key not found at {path}, but this database has encrypted data. "
+            "Refusing to create a new key; restore the matching master key or a full backup."
+        )
+    master = ensure_master_key(config)
+    key = StorageKey(master)
+    return key
+
+
+def _cached_key_is_valid(conn: sqlite3.Connection, key: StorageKey) -> bool:
+    return getattr(conn, "_chavanni_key_validated_master", None) == key.master
+
+
+def _remember_validated_key(conn: sqlite3.Connection, key: StorageKey) -> None:
+    try:
+        conn._chavanni_key_validated_master = key.master
+    except AttributeError:
+        pass
+
+
 def require_storage_key_for_conn(conn: sqlite3.Connection, *, create: bool = False) -> StorageKey:
-    key = storage_key_for_conn(conn, create=create)
+    key = storage_key_for_conn(conn, create=False)
     if key is None:
-        if create:
-            db_path: Path | None = None
-            try:
-                row = conn.execute("PRAGMA database_list").fetchone()
-                if row is not None and row[2]:
-                    db_path = Path(str(row[2]))
-            except sqlite3.Error:
-                pass
-            key = storage_key_for_db_path(db_path or Path(":memory:"), create=True)
-            if key is not None:
-                _remember_key(conn, key)
+        if not create:
+            raise StorageKeyError(
+                "No installation encryption key is available for this database. "
+                "Open it through Chavanni with its configured folders."
+            )
+        if _conn_has_encrypted_data(conn):
+            raise StorageKeyError(
+                "The installation master key is missing, but this database has encrypted data. "
+                "Refusing to create a new key; restore the matching master key or a full backup."
+            )
+        db_path: Path | None = None
+        try:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            if row is not None and row[2]:
+                db_path = Path(str(row[2]))
+        except sqlite3.Error:
+            pass
+        key = storage_key_for_db_path(db_path or Path(":memory:"), create=True)
+        if key is not None:
+            _remember_key(conn, key)
     if key is None:
         raise StorageKeyError(
             "No installation encryption key is available for this database. "
             "Open it through Chavanni with its configured folders."
         )
+    if not _cached_key_is_valid(conn, key):
+        validate_key_against_conn(key, conn)
+        _remember_validated_key(conn, key)
+    return key
+
+
+def validated_optional_key_for_conn(conn: sqlite3.Connection) -> StorageKey | None:
+    key = storage_key_for_conn(conn, create=False)
+    if key is None:
+        return None
+    if not _cached_key_is_valid(conn, key):
+        validate_key_against_conn(key, conn)
+        _remember_validated_key(conn, key)
     return key
 
 

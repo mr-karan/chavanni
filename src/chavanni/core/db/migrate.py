@@ -401,27 +401,43 @@ def _fingerprint_file(backup: Path) -> Path:
     return backup.with_name(backup.name + FINGERPRINT_SUFFIX)
 
 
-def _backup_problem(candidate: Path, version: int) -> str | None:
+def _backup_problem(candidate: Path, version: int, key=None) -> str | None:
     """Why an existing backup copy can no longer be trusted, or None if it is intact."""
+    from chavanni.core.storage_crypto import BACKUP_MAGIC, decrypt_backup_bytes
+
     try:
-        bconn = sqlite3.connect(f"{candidate.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
-    except sqlite3.Error as exc:
+        raw = candidate.read_bytes()
+    except OSError as exc:
         return str(exc)
     try:
-        problems = integrity_problems(bconn)
-        if problems:
-            return "integrity_check: " + "; ".join(problems)
-        found = int(bconn.execute("PRAGMA user_version").fetchone()[0])
-        if found != version:
-            return f"it is at schema version {found}, not {version}"
-        return None
-    except sqlite3.Error as exc:
+        if raw.startswith(BACKUP_MAGIC):
+            if key is None:
+                return "it is encrypted with an installation key that is unavailable"
+            try:
+                raw = decrypt_backup_bytes(key, raw)
+            except Exception as exc:
+                return f"it could not be decrypted ({exc})"
+        data = bytearray(raw)
+        if len(data) >= 20 and data[18] == 2 and data[19] == 2:
+            data[18] = 1
+            data[19] = 1
+        bconn = sqlite3.connect(":memory:")
+        try:
+            bconn.deserialize(bytes(data))
+            problems = integrity_problems(bconn)
+            if problems:
+                return "integrity_check: " + "; ".join(problems)
+            found = int(bconn.execute("PRAGMA user_version").fetchone()[0])
+            if found != version:
+                return f"it is at schema version {found}, not {version}"
+            return None
+        finally:
+            bconn.close()
+    except (sqlite3.Error, ValueError) as exc:
         return str(exc)
-    finally:
-        bconn.close()
 
 
-def _reusable_backup(backups_dir: Path, old: int, new: int, fingerprint: str) -> Path | None:
+def _reusable_backup(backups_dir: Path, old: int, new: int, fingerprint: str, key=None) -> Path | None:
     """An earlier checked `v<old>-to-v<new>` copy taken when the database looked exactly like now.
 
     The copy is checked again before it is reused; one that fails is logged and loses its
@@ -434,8 +450,14 @@ def _reusable_backup(backups_dir: Path, old: int, new: int, fingerprint: str) ->
                 continue
         except OSError:
             continue
-        problem = _backup_problem(candidate, old)
+        problem = _backup_problem(candidate, old, key)
         if problem is None:
+            if key is not None:
+                from chavanni.core.storage_crypto import BACKUP_MAGIC, encrypt_backup_bytes
+
+                raw = candidate.read_bytes()
+                if not raw.startswith(BACKUP_MAGIC):
+                    _atomic_write_private(candidate, encrypt_backup_bytes(key, raw))
             return candidate
         log.warning(
             "The pre-migration backup %s no longer passes its check (%s). It is kept but will not be "
@@ -476,6 +498,7 @@ def _pre_migration_backup(
     backups_dir: Path,
     old: int,
     new: int,
+    key=None,
 ) -> Path | None:
     """Take (or reuse) the pre-migration copy. On return `conn` holds the write lock (an open
     `BEGIN IMMEDIATE`), so the first migration starts from exactly the state that was copied.
@@ -518,10 +541,10 @@ def _pre_migration_backup(
                 "fingerprint; byte-identical copies in the same migration range are deduplicated."
             )
         else:
-            reused = _reusable_backup(backups_dir, old, new, fingerprint)
+            reused = _reusable_backup(backups_dir, old, new, fingerprint, key)
             if reused is not None:
                 return reused
-        return _write_pre_migration_copy(side, backups_dir, old, new, fingerprint)
+        return _write_pre_migration_copy(side, backups_dir, old, new, fingerprint, key)
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -563,6 +586,7 @@ def _write_pre_migration_copy(
     old: int,
     new: int,
     fingerprint: str | None,
+    key=None,
 ) -> Path:
     stamp = now_ist().strftime("%Y%m%dT%H%M%S")
     base = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
@@ -571,7 +595,7 @@ def _write_pre_migration_copy(
     while dest.exists():
         n += 1
         dest = base.with_name(f"{base.stem}-{n}{base.suffix}")
-    copied_version = write_checked_backup(src, dest)
+    copied_version = write_checked_backup(src, dest, key=key)
     if copied_version != old:  # cannot happen while the write lock is held; never name a wrong copy
         dest.unlink(missing_ok=True)
         raise BackupError(f"the copy is at schema version {copied_version}, expected {old}")
@@ -585,7 +609,7 @@ def _write_pre_migration_copy(
             existing = _identical_pre_migration_copy(backups_dir, old, new, dest, digest, size)
         except OSError:
             existing = None
-        if existing is not None:
+        if existing is not None and key is None:
             dest.unlink(missing_ok=True)
             return existing
         return dest  # state unknown: never offer this copy for reuse
@@ -615,7 +639,7 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
     """Convert a v8 database's plaintext PANs/history to the encrypted v9 representation."""
     from chavanni.core.ledger.user_actions import action_checksum, commit_checksum, content_checksum
     from chavanni.core.secrets import mask_pan
-    from chavanni.core.storage_crypto import PAN_EXACT, mask_pan_text
+    from chavanni.core.storage_crypto import PAN_EXACT, PAN_PATTERN, mask_pan_text
 
     old_factory = conn.row_factory
     conn.row_factory = sqlite3.Row
@@ -644,6 +668,31 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
                 "UPDATE pans SET pan = ?, pan_masked = ?, pan_enc = ? WHERE pan = ?",
                 (token, mask_pan(full), key.encrypt_pan(token, full), old),
             )
+        # Mapped imports may have put a PAN into an account's external_id; replace it with the
+        # keyed token so it cannot leak and future matching stays deterministic.
+        for row in conn.execute("SELECT id, external_id FROM accounts").fetchall():
+            ext = str(row["external_id"] or "")
+            if PAN_PATTERN.search(ext):
+                cleaned = PAN_PATTERN.sub(
+                    lambda match: key.pan_token(match.group(0).upper()), ext
+                )
+                conn.execute(
+                    "UPDATE accounts SET external_id = ? WHERE id = ?",
+                    (cleaned, int(row["id"])),
+                )
+        # The same scrub for identifiers saved with skipped conflict decisions.
+        for row in conn.execute(
+            "SELECT id, account_external_id FROM skipped_conflicts"
+        ).fetchall():
+            ext = str(row["account_external_id"] or "")
+            if PAN_PATTERN.search(ext):
+                cleaned = PAN_PATTERN.sub(
+                    lambda match: key.pan_token(match.group(0).upper()), ext
+                )
+                conn.execute(
+                    "UPDATE skipped_conflicts SET account_external_id = ? WHERE id = ?",
+                    (cleaned, int(row["id"])),
+                )
         # Any stray PAN-shaped conflict owner not present in pans (orphan) is tokenised too.
         for row in conn.execute(
             "SELECT id, pan FROM skipped_conflicts WHERE pan IS NOT NULL AND pan != ''"
@@ -657,7 +706,18 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
         for row in conn.execute(
             "SELECT seq, import_file_id, instruments, content, content_sha, checksum FROM import_commits"
         ).fetchall():
-            new_text, changed = _protect_json_value(str(row["content"]), key)
+            old_text = str(row["content"])
+            if content_checksum(old_text) != str(row["content_sha"]) or commit_checksum(
+                int(row["seq"]),
+                int(row["import_file_id"]),
+                str(row["instruments"]),
+                str(row["content_sha"]),
+            ) != str(row["checksum"]):
+                raise MigrationError(
+                    "Saved import history is damaged; refusing to rewrite it. "
+                    "Nothing was changed."
+                )
+            new_text, changed = _protect_json_value(old_text, key)
             if not changed:
                 continue
             new_sha = content_checksum(new_text)
@@ -671,7 +731,19 @@ def _migrate_pan_privacy(conn: sqlite3.Connection, key) -> None:
         for row in conn.execute(
             "SELECT seq, after_commit, kind, instrument_id, content, content_sha, checksum FROM user_actions"
         ).fetchall():
-            new_text, changed = _protect_json_value(str(row["content"]), key)
+            old_text = str(row["content"])
+            if content_checksum(old_text) != str(row["content_sha"]) or action_checksum(
+                int(row["seq"]),
+                int(row["after_commit"]),
+                str(row["kind"]),
+                row["instrument_id"],
+                str(row["content_sha"]),
+            ) != str(row["checksum"]):
+                raise MigrationError(
+                    "Saved user actions are damaged; refusing to rewrite them. "
+                    "Nothing was changed."
+                )
+            new_text, changed = _protect_json_value(old_text, key)
             if not changed:
                 continue
             new_sha = content_checksum(new_text)
@@ -846,14 +918,40 @@ def migrate(
             conn, db_path, backups_root, backup, report_path, used_backup, storage_key=storage_key
         )
         if storage_key is None and version >= 9:
-            from chavanni.core.storage_crypto import storage_key_for_db_path
+            from chavanni.core.storage_crypto import (
+                StorageKeyError,
+                _conn_has_encrypted_data,
+                storage_key_for_db_path,
+                validate_key_against_conn,
+            )
 
+            marker = conn.execute(
+                "SELECT 1 FROM app_settings WHERE key = ?", (PAN_CLEANUP_MARKER,)
+            ).fetchone()
             retry_key = storage_key_for_db_path(db_path, create=False)
             if retry_key is not None:
                 try:
+                    validate_key_against_conn(retry_key, conn)
+                except StorageKeyError as exc:
+                    raise MigrationError(
+                        f"Cannot safely use the installation master key: {exc} "
+                        "Nothing was changed."
+                    ) from exc
+            elif marker is not None and _conn_has_encrypted_data(conn):
+                raise MigrationError(
+                    "Cannot finish encryption cleanup: the installation master key is missing "
+                    "but this database has encrypted data."
+                )
+            if marker is not None:
+                _run_pan_cleanup(conn, db_path, retry_key)
+            elif retry_key is not None:
+                try:
                     _encrypt_legacy_files(db_path, retry_key)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    raise MigrationError(
+                        f"Could not finish encrypting legacy statements/backups ({exc}); "
+                        "rerun `chavanni migrate --yes` to retry."
+                    ) from exc
         return version
     finally:
         conn.close()
@@ -899,7 +997,13 @@ def _migrate(
 
     key = storage_key
     if key is None and any(v == 9 for v, _ in pending) and not _is_new_database(conn, current):
-        from chavanni.core.storage_crypto import storage_key_for_db_path
+        from chavanni.core.storage_crypto import (
+            StorageKeyError,
+            _config_for_db,
+            storage_key_for_db_path,
+            validate_key_against_conn,
+            validate_or_create_key_for_config,
+        )
 
         tables = {
             str(r[0])
@@ -919,7 +1023,19 @@ def _migrate(
                 has_private_rows = True
                 break
         if has_private_rows:
-            key = storage_key_for_db_path(db_path, create=True)
+            cfg = _config_for_db(db_path)
+            try:
+                if cfg is not None:
+                    key = validate_or_create_key_for_config(cfg, conn)
+                else:
+                    key = storage_key_for_db_path(db_path, create=True)
+                    if key is not None:
+                        validate_key_against_conn(key, conn)
+            except StorageKeyError as exc:
+                raise MigrationError(
+                    f"Cannot safely use the installation master key to encrypt existing data: {exc} "
+                    "Nothing was changed."
+                ) from exc
             if key is None:
                 raise MigrationError(
                     "Cannot encrypt existing PANs without the installation master key."
@@ -936,8 +1052,14 @@ def _migrate(
     backup_path: Path | None = None
     if backup and not _is_new_database(conn, current):
         try:
-            backup_path = _pre_migration_backup(
-                conn, db_path, backups_root, current, pending[-1][0]
+            backup_path = (
+                _pre_migration_backup(
+                    conn, db_path, backups_root, current, pending[-1][0], key=key
+                )
+                if key is not None
+                else _pre_migration_backup(
+                    conn, db_path, backups_root, current, pending[-1][0]
+                )
             )
             if used_backup is not None and backup_path is not None:
                 used_backup.append(backup_path)
@@ -987,22 +1109,11 @@ def _migrate(
                 pass  # cleanup only; never hide the migration's own outcome
 
     if start < 9 <= int(conn.execute("PRAGMA user_version").fetchone()[0]):
-        # Rewrite the database file so old plaintext pages are not left on the freelist or in WAL.
-        try:
-            conn.execute("VACUUM")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error:
-            pass
-        if key is not None:
-            try:
-                _encrypt_legacy_files(db_path, key)
-                if backup_path is not None:
-                    _encrypt_file_if_plain_backup(backup_path, key)
-            except OSError as exc:
-                raise MigrationError(
-                    f"Could not encrypt legacy statements/backups ({exc}). The database was "
-                    "upgraded; rerun `chavanni start` to retry."
-                ) from exc
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (PAN_CLEANUP_MARKER, now_ist().isoformat()),
+        )
+        _run_pan_cleanup(conn, db_path, key)
     conn.execute("PRAGMA foreign_keys = ON")
     current = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if current != SCHEMA_VERSION:
@@ -1029,6 +1140,37 @@ def _atomic_write_private(path: Path, data: bytes) -> None:
         raise
 
 
+PAN_CLEANUP_MARKER = "privacy_v9_cleanup_pending"
+
+
+def _run_pan_cleanup(conn: sqlite3.Connection, db_path: Path, key) -> None:
+    """Finish VACUUM/checkpoint/file encryption for schema v9; idempotent and retryable."""
+    try:
+        conn.execute("VACUUM")
+        checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.Error as exc:
+        raise MigrationError(
+            f"Database upgraded, but the plaintext-page cleanup failed ({exc}); "
+            "rerun `chavanni migrate --yes` to finish it."
+        ) from exc
+    if checkpoint is not None and int(checkpoint[0]) != 0:
+        raise MigrationError(
+            "Database upgraded, but the WAL checkpoint could not finish because another "
+            "connection is reading the database; rerun `chavanni migrate --yes` to finish it."
+        )
+    if key is not None:
+        try:
+            _encrypt_legacy_files(db_path, key)
+        except OSError as exc:
+            raise MigrationError(
+                f"Could not encrypt legacy statements/backups ({exc}). The database was "
+                "upgraded; rerun `chavanni migrate --yes` to retry."
+            ) from exc
+    conn.execute(
+        "DELETE FROM app_settings WHERE key = ?", (PAN_CLEANUP_MARKER,)
+    )
+
+
 def _encrypt_file_if_plain_backup(path: Path, key) -> None:
     from chavanni.core.storage_crypto import encrypt_backup_bytes
 
@@ -1041,10 +1183,22 @@ def _encrypt_file_if_plain_backup(path: Path, key) -> None:
 
 
 def _encrypt_legacy_files(db_path: Path, key) -> None:
-    from chavanni.core.storage_crypto import RAW_MAGIC, encrypt_backup_bytes
+    from chavanni.core.backup_folders import (
+        SECOND_DAILY_RE,
+        SECOND_MONTHLY_RE,
+        is_own_second_copy,
+        marker_problem,
+        write_second_copy_metadata,
+    )
+    from chavanni.core.installation import installation_id
+    from chavanni.core.storage_crypto import (
+        RAW_MAGIC,
+        _config_for_db,
+        encrypt_backup_bytes,
+    )
 
     imports = db_path.parent / "imports"
-    if imports.is_dir():
+    if imports.is_dir() and not imports.is_symlink():
         for dirpath, dirnames, filenames in os.walk(imports, followlinks=False):
             base = Path(dirpath)
             for dirname in list(dirnames):
@@ -1059,62 +1213,57 @@ def _encrypt_legacy_files(db_path: Path, key) -> None:
                     continue
                 _atomic_write_private(path, key.encrypt_raw(data))
     backups = db_path.parent / "backups"
-    for kind in ("daily", "monthly"):
+    if backups.is_symlink() or not backups.is_dir():
+        backups = None
+    for kind in ("daily", "monthly", "pre-migration", "pre-upgrade"):
+        if backups is None:
+            break
         folder = backups / kind
-        if not folder.is_dir():
+        if not folder.is_dir() or folder.is_symlink():
             continue
-        for path in sorted(folder.glob("chavanni-*.db")):
+        for path in sorted(folder.glob("*.db")):
             if not path.is_file() or path.is_symlink():
                 continue
             data = path.read_bytes()
             if data.startswith(b"SQLite format 3\x00"):
                 _atomic_write_private(path, encrypt_backup_bytes(key, data))
-    # Optional second backup folder: encrypt its own daily/monthly copies and refresh metadata.
+    # Optional second backup folder: only this installation's marked folder and verified copies.
+    cfg = _config_for_db(db_path)
+    if cfg is None:
+        return
     try:
-        from chavanni.core.backup_folders import (
-            SECOND_DAILY_RE,
-            SECOND_MONTHLY_RE,
-            read_second_copy_metadata,
-            write_second_copy_metadata,
-        )
-        from chavanni.core.installation import installation_id
-        from chavanni.core.storage_crypto import _config_for_db
-
-        cfg = _config_for_db(db_path)
-        if cfg is None:
+        live_db = Path(cfg.db_path).resolve()
+        if Path(db_path).resolve() != live_db:
             return
-        folder_text = ""
-        try:
-            conn2 = sqlite3.connect(str(db_path))
-            try:
-                row = conn2.execute(
-                    "SELECT value FROM app_settings WHERE key = 'backup_second_dir'"
-                ).fetchone()
-                folder_text = str(row[0] or "").strip() if row else ""
-            finally:
-                conn2.close()
-        except sqlite3.Error:
-            folder_text = ""
-        if not folder_text:
-            return
-        folder = Path(folder_text)
-        install_id = installation_id(cfg)
-        for kind, pattern in (("daily", SECOND_DAILY_RE), ("monthly", SECOND_MONTHLY_RE)):
-            sub = folder / kind
-            if not sub.is_dir():
-                continue
-            for path in sorted(sub.iterdir()):
-                if not path.is_file() or path.is_symlink() or not pattern.match(path.name):
-                    continue
-                info = read_second_copy_metadata(path)
-                if info is None or info.get("installation_id") != install_id:
-                    continue
-                data = path.read_bytes()
-                if not data.startswith(b"SQLite format 3\x00"):
-                    continue
-                _atomic_write_private(path, encrypt_backup_bytes(key, data))
-                write_second_copy_metadata(path, install_id, kind)
     except OSError:
-        raise
-    except Exception:
-        pass
+        return
+    conn2 = sqlite3.connect(str(db_path))
+    try:
+        row = conn2.execute(
+            "SELECT value FROM app_settings WHERE key = 'backup_second_dir'"
+        ).fetchone()
+        folder_text = str(row[0] or "").strip() if row else ""
+    except sqlite3.Error:
+        folder_text = ""
+    finally:
+        conn2.close()
+    if not folder_text:
+        return
+    folder = Path(folder_text)
+    if marker_problem(folder, cfg) is not None:
+        return
+    install_id = installation_id(cfg)
+    for kind, pattern in (("daily", SECOND_DAILY_RE), ("monthly", SECOND_MONTHLY_RE)):
+        sub = folder / kind
+        if not sub.is_dir() or sub.is_symlink():
+            continue
+        for path in sorted(sub.iterdir()):
+            if not path.is_file() or path.is_symlink() or not pattern.match(path.name):
+                continue
+            if not is_own_second_copy(path, install_id):
+                continue
+            data = path.read_bytes()
+            if not data.startswith(b"SQLite format 3\x00"):
+                continue
+            _atomic_write_private(path, encrypt_backup_bytes(key, data))
+            write_second_copy_metadata(path, install_id, kind)

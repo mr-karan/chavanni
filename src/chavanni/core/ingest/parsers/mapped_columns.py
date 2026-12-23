@@ -123,7 +123,7 @@ COLUMN_HINTS: dict[str, tuple[str, ...]] = {
         "expenses",
     ),
     "stt": ("stt", "securitiestransactiontax"),
-    "account": ("folio", "account", "accountno", "demat", "clientid", "pan"),
+    "account": ("folio", "account", "accountno", "demat", "clientid"),
 }
 _QTY_WORDS = frozenset({"qty", "quantity", "units", "unit", "shares", "share"})
 _ID_WORDS = frozenset({"id", "no", "number", "ref", "reference", "code"})
