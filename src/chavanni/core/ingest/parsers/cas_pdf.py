@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import re
 from collections import defaultdict
@@ -45,6 +46,12 @@ from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.models import is_etf_instrument
 
 PARSER_VERSION = "cas-v3"
+CORE_CAS_SOURCE_KINDS: frozenset[str] = frozenset(
+    {"cas_cams", "cas_kfintech", "cas_mfcentral", "cas_nsdl", "cas_cdsl"}
+)
+CORE_CAS_PARSER_VERSIONS: frozenset[str] = frozenset(
+    {PARSER_VERSION, MFCENTRAL_PARSER_VERSION}
+)
 _FOF_NAME_RE = re.compile(r"\b(?:fof|fund\s+of\s+funds?|fund-of-funds?|feeder)\b", re.IGNORECASE)
 
 TXN_MAP: dict[str, str] = {
@@ -832,10 +839,43 @@ def parse(
 PARSER = Parser(NAME, detect, parse)
 
 
+def _is_pdf_password_protected(data: bytes, password: str | None) -> bool:
+    """True ONLY when empty-password open fails with FPDF_ERR_PASSWORD and `password` is non-empty."""
+    if not password:
+        return False
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_raw
+
+    empty_doc = None
+    try:
+        empty_doc = pdfium.PdfDocument(io.BytesIO(data), password="")
+        return False
+    except pdfium.PdfiumError as exc:
+        if getattr(exc, "err_code", None) != pdfium_raw.FPDF_ERR_PASSWORD:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        if empty_doc is not None:
+            empty_doc.close()
+
+    pw_doc = None
+    try:
+        pw_doc = pdfium.PdfDocument(io.BytesIO(data), password=password)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        if pw_doc is not None:
+            pw_doc.close()
+
+
 def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedStatement:
     """Parse the PDF bytes inside the limited child process."""
     if password and "\x00" in password:
         raise PasswordRequiredError(_PASSWORD_MESSAGE)
+
+    pw_protected = _is_pdf_password_protected(data, password)
 
     if casparser.read_cas_pdf is _ORIGINAL_READ_CAS_PDF:
         import pypdfium2 as pdfium
@@ -862,11 +902,12 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
                     raise IngestionError(MFCENTRAL_SUMMARY_MESSAGE)
                 if mf_kind == "detailed":
                     cas_data = parse_mfcentral_detailed_cas(doc)
-                    return _parse_mf_cas(
+                    stmt = _parse_mf_cas(
                         cas_data,
                         source_kind="cas_mfcentral",
                         parser_version=MFCENTRAL_PARSER_VERSION,
                     )
+                    return dataclasses.replace(stmt, password_protected=pw_protected)
             finally:
                 doc.close()
 
@@ -883,10 +924,12 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
     file_type = _enum_name(cas_data.get("file_type") or "CAMS")
 
     if "accounts" in cas_data or file_type in ("NSDL", "CDSL"):
-        return _parse_demat_cas(cas_data, file_type)
+        stmt = _parse_demat_cas(cas_data, file_type)
+        return dataclasses.replace(stmt, password_protected=pw_protected)
 
     source_kind = "cas_kfintech" if "KFIN" in file_type else "cas_cams"
-    return _parse_mf_cas(cas_data, source_kind=source_kind, parser_version=PARSER_VERSION)
+    stmt = _parse_mf_cas(cas_data, source_kind=source_kind, parser_version=PARSER_VERSION)
+    return dataclasses.replace(stmt, password_protected=pw_protected)
 
 
 def _parse_mf_cas(

@@ -138,6 +138,7 @@ _ITEM_RANK.update(
         "backup_second_failed": len(REASON_ORDER) + 9,
         "isin_link_suggestion": len(REASON_ORDER) + 10,
         "folio_link_unverified": len(REASON_ORDER) + 11,
+        "token_expiring_soon": len(REASON_ORDER) + 12,
     }
 )
 
@@ -1348,6 +1349,72 @@ def _folio_choice_outcome(
     return outcome
 
 
+def _token_expiry_items(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Warn before active, unpaused, in-use expiring connected-app tokens expire (owner-only)."""
+    from chavanni.core.clock import to_ist_date
+    from chavanni.core.settings import (
+        TOKEN_EXPIRY_WARN_DAYS,
+        TOKEN_IN_USE_WINDOW_DAYS,
+        latest_token_activity,
+        parse_utc_timestamp,
+        token_is_expiring_soon,
+    )
+
+    now_dt = now or datetime.now(UTC)
+    active_cutoff = now_dt - timedelta(days=TOKEN_IN_USE_WINDOW_DAYS)
+    rows = conn.execute(
+        """
+        SELECT t.id, t.label, t.last_used_at, t.expires_at, t.revoked_at, t.paused_at,
+               r.last_run_at
+        FROM mcp_tokens t
+        LEFT JOIN connected_app_runs r ON r.token_id = t.id
+        WHERE t.revoked_at IS NULL
+          AND t.paused_at IS NULL
+          AND t.expires_at IS NOT NULL
+        ORDER BY t.expires_at ASC, t.id ASC
+        """
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if not token_is_expiring_soon(
+            r["expires_at"],
+            revoked_at=r["revoked_at"],
+            paused_at=r["paused_at"],
+            now=now_dt,
+            warn_days=TOKEN_EXPIRY_WARN_DAYS,
+        ):
+            continue
+        last_activity = latest_token_activity(r["last_used_at"], r["last_run_at"])
+        if last_activity is None or last_activity < active_cutoff:
+            continue
+        exp_dt = parse_utc_timestamp(r["expires_at"])
+        if exp_dt is None:
+            continue
+        days_left = max(1, (exp_dt - now_dt).days)
+        exp_ist = to_ist_date(exp_dt).isoformat()
+        label = redact_text(str(r["label"] or "Connected app"))
+        out.append(
+            _item(
+                key=f"token_expiring_soon:{int(r['id'])}",
+                category="token",
+                code="token_expiring_soon",
+                label="Connected app token expiring soon",
+                state="incomplete",
+                subject=label,
+                subject_kind="token",
+                explanation=(
+                    f"Token '{label}' is in use and expires in {days_left} day"
+                    f"{'s' if days_left != 1 else ''} ({exp_ist} IST). "
+                    "Create a replacement token in Settings → Connected apps & AI before it stops working."
+                ),
+                detail=f"Expires {exp_ist} IST ({days_left}d left)",
+                link_path="/settings?tab=mcp",
+                link_label="Open Connected apps & AI",
+            )
+        )
+    return out
+
+
 def build_data_health(
     ledger: Ledger,
     conn: sqlite3.Connection,
@@ -1360,6 +1427,7 @@ def build_data_health(
     limits: Mapping[str, int] | None = None,
     today: date | None = None,
     replay: ReplayResult | None = None,
+    include_token_warnings: bool = False,
 ) -> dict[str, Any]:
     """Build the complete Data Health payload shared by the Web API and MCP."""
     today = today or today_ist()
@@ -2043,7 +2111,22 @@ def build_data_health(
         items.extend(feed_items)
         items.extend(backup_items)
 
-    items = [] if empty else _sort_items(items)
+    token_items: list[dict[str, Any]] = []
+    if (
+        include_token_warnings
+        and pan is None
+        and bucket == "all"
+        and family_scope == "Family"
+        and not ledger.memo.get("mcp_restricted")
+        and not cfg.sample_mode
+    ):
+        token_items = _token_expiry_items(conn)
+
+    if empty:
+        items = _sort_items(token_items)
+    else:
+        items.extend(token_items)
+        items = _sort_items(items)
     complete_pct: str | None = None
     if priced_holdings and priced_value > ZERO:
         pct = (complete_value / priced_value) * Decimal("100")

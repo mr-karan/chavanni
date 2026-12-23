@@ -1046,6 +1046,20 @@ def commit_reread_import(
             )
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
+        prev_summary_row = conn.execute(
+            "SELECT summary FROM import_files WHERE id = ?",
+            (context.import_file_id,),
+        ).fetchone()
+        preserved_summary: dict[str, object] = {}
+        if prev_summary_row is not None and prev_summary_row["summary"]:
+            try:
+                old_summary = json.loads(str(prev_summary_row["summary"]))
+            except json.JSONDecodeError:
+                old_summary = {}
+            if isinstance(old_summary, dict):
+                for key in ("auto_applied", "producer_label", "transcribed_by_agent", "review_item_id"):
+                    if key in old_summary and old_summary[key] is not None:
+                        preserved_summary[key] = old_summary[key]
         reverse_import_in_transaction(conn, context.import_file_id, now=now)
         commit_preview = preview
         if any(
@@ -1078,6 +1092,7 @@ def commit_reread_import(
             account_overrides=overrides,
             account_pins=effective_pins,
             force_reparse=False,
+            extra_summary=preserved_summary or None,
         )
         after_view = _ledger_view(conn)
         if _holding_changes(before_view, after_view) != context.holding_changes:

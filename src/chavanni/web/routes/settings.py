@@ -86,6 +86,8 @@ from chavanni.core.settings import (
     resume_mcp_token,
     revoke_mcp_token,
     set_app_settings,
+    set_mcp_token_auto_apply,
+    token_is_expiring_soon,
 )
 from chavanni.web.auth import (
     LOCAL_START_HOST,
@@ -113,6 +115,7 @@ from chavanni.web.schemas import (
     BrokerRecipeDeleteResponse,
     BrokerRecipeDto,
     BrokerRecipeUpdateRequest,
+    ConnectedAppRunDto,
     CorporateActionCoverageDto,
     CorporateActionFeedResponse,
     CorporateActionFeedRowDto,
@@ -122,6 +125,7 @@ from chavanni.web.schemas import (
     McpTokenCreateRequest,
     McpTokenDto,
     McpTokenPanDto,
+    McpTokenUpdateRequest,
     PanDto,
     PanRenameRequest,
     PanUpsertRequest,
@@ -509,22 +513,39 @@ def put_account_link(
     )
 
 
+def _token_dto(conn: sqlite3.Connection, row: dict, *, now_dt: datetime) -> McpTokenDto:
+    now_iso = now_dt.isoformat()
+    allowed = row.get("allowed_pan_ids")
+    last_run_raw = row.get("last_run")
+    return McpTokenDto(
+        id=row["id"],
+        label=row["label"],
+        token_prefix=row["token_prefix"],
+        created_at=row["created_at"],
+        last_used_at=row["last_used_at"],
+        revoked_at=row["revoked_at"],
+        paused_at=row.get("paused_at"),
+        expires_at=row["expires_at"],
+        expired=row["expires_at"] is not None and row["expires_at"] <= now_iso,
+        expiring_soon=token_is_expiring_soon(
+            row["expires_at"],
+            revoked_at=row["revoked_at"],
+            paused_at=row.get("paused_at"),
+            now=now_dt,
+        ),
+        permissions=row["permissions"],
+        auto_apply_cas=bool(row.get("auto_apply_cas", False)),
+        allowed_pans=_token_pans(conn, allowed),
+        last_run=ConnectedAppRunDto(**last_run_raw) if last_run_raw else None,
+    )
+
+
 @router.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])
 def get_mcp_tokens(request: Request, conn: RealDbDep) -> list[McpTokenDto]:
     cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
-    now = datetime.now(UTC).isoformat()
-    out = []
-    for r in list_mcp_tokens(conn):
-        allowed = r.pop("allowed_pan_ids")
-        out.append(
-            McpTokenDto(
-                **r,
-                expired=r["expires_at"] is not None and r["expires_at"] <= now,
-                allowed_pans=_token_pans(conn, allowed),
-            )
-        )
-    return out
+    now_dt = datetime.now(UTC)
+    return [_token_dto(conn, r, now_dt=now_dt) for r in list_mcp_tokens(conn)]
 
 
 @router.post("/api/settings/mcp-tokens", response_model=McpTokenCreatedResponse, tags=["settings"])
@@ -554,6 +575,7 @@ def post_mcp_token(
             expires_at=expires_at,
             allowed_pan_ids=body.pan_ids,
             permissions=norm_perms,
+            auto_apply_cas=body.auto_apply_cas,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -565,8 +587,33 @@ def post_mcp_token(
         token=raw,
         expires_at=expires_at.isoformat() if expires_at is not None else None,
         permissions=list(norm_perms),
+        auto_apply_cas=bool(body.auto_apply_cas),
         allowed_pans=_token_pans(conn, body.pan_ids),
     )
+
+
+@router.patch("/api/settings/mcp-tokens/{token_id}", response_model=McpTokenDto, tags=["settings"])
+def patch_mcp_token(
+    token_id: int,
+    body: McpTokenUpdateRequest,
+    request: Request,
+    conn: RealDbDep,
+    ctx: DataContextDep,
+) -> McpTokenDto:
+    cfg = get_real_config(request)
+    require_full_session(request, conn, cfg)
+    if ctx.mode == "sample":
+        raise HTTPException(
+            status_code=400,
+            detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
+        )
+    try:
+        updated = set_mcp_token_auto_apply(conn, token_id, body.auto_apply_cas)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Active token not found.")
+    return _token_dto(conn, updated, now_dt=datetime.now(UTC))
 
 
 @router.post("/api/settings/mcp-tokens/{token_id}/pause", tags=["settings"])

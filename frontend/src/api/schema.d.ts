@@ -1650,6 +1650,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/mcp-tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Mcp Token */
+        delete: operations["delete_mcp_token_api_settings_mcp_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        /** Patch Mcp Token */
+        patch: operations["patch_mcp_token_api_settings_mcp_tokens__token_id__patch"];
+        trace?: never;
+    };
     "/api/settings/mcp-tokens/{token_id}/pause": {
         parameters: {
             query?: never;
@@ -1679,23 +1697,6 @@ export interface paths {
         /** Post Resume Mcp Token */
         post: operations["post_resume_mcp_token_api_settings_mcp_tokens__token_id__resume_post"];
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings/mcp-tokens/{token_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Delete Mcp Token */
-        delete: operations["delete_mcp_token_api_settings_mcp_tokens__token_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2008,6 +2009,346 @@ export interface paths {
         get: operations["export_ledger_zip_api_export_ledger_zip_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/pans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext List Pans */
+        get: operations["ext_list_pans_api_ext_pans_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Overview */
+        get: operations["ext_get_overview_api_ext_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/data-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Data Health */
+        get: operations["ext_get_data_health_api_ext_data_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/holdings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Holdings */
+        get: operations["ext_get_holdings_api_ext_holdings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/unmatched-sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Unmatched Sales */
+        get: operations["ext_get_unmatched_sales_api_ext_unmatched_sales_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/lots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Lots */
+        get: operations["ext_get_lots_api_ext_lots_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext List Events */
+        get: operations["ext_list_events_api_ext_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Reconcile */
+        get: operations["ext_get_reconcile_api_ext_reconcile_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Jobs */
+        get: operations["ext_get_jobs_api_ext_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/realized-gains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Realized Gains */
+        get: operations["ext_get_realized_gains_api_ext_realized_gains_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/tax-harvesting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Tax Harvesting */
+        get: operations["ext_get_tax_harvesting_api_ext_tax_harvesting_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/look-through": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Look Through */
+        get: operations["ext_get_look_through_api_ext_look_through_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/income": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Income */
+        get: operations["ext_get_income_api_ext_income_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/corporate-action-feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Corporate Action Feed */
+        get: operations["ext_get_corporate_action_feed_api_ext_corporate_action_feed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/statement-schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ext Get Statement Schema */
+        get: operations["ext_get_statement_schema_api_ext_statement_schema_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/submit/statement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ext Submit Statement */
+        post: operations["ext_submit_statement_api_ext_submit_statement_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/submit/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ext Submit File */
+        post: operations["ext_submit_file_api_ext_submit_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/propose/corporate-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ext Propose Corporate Action */
+        post: operations["ext_propose_corporate_action_api_ext_propose_corporate_action_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/propose/transaction-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ext Propose Transaction Changes */
+        post: operations["ext_propose_transaction_changes_api_ext_propose_transaction_changes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ext/app-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ext Post App Run */
+        post: operations["ext_post_app_run_api_ext_app_runs_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3043,6 +3384,34 @@ export interface components {
              * @default false
              */
             confirm_lost_edits: boolean;
+        };
+        /** ConnectedAppRunDto */
+        ConnectedAppRunDto: {
+            /**
+             * App Name
+             * @default
+             */
+            app_name: string;
+            /**
+             * App Version
+             * @default
+             */
+            app_version: string;
+            /** Last Run At */
+            last_run_at: string;
+            /** Last Success At */
+            last_success_at?: string | null;
+            /**
+             * Coverage
+             * @default
+             */
+            coverage: string;
+            /** Stats */
+            stats?: {
+                [key: string]: number | boolean | string;
+            };
+            /** Errors */
+            errors?: string[];
         };
         /** ContributeRecipeRequest */
         ContributeRecipeRequest: {
@@ -4228,6 +4597,103 @@ export interface components {
              */
             confirm_shortfall: boolean;
         };
+        /** ExtAppRunRequest */
+        ExtAppRunRequest: {
+            /**
+             * App Name
+             * @default
+             */
+            app_name: string;
+            /**
+             * App Version
+             * @default
+             */
+            app_version: string;
+            /**
+             * Coverage
+             * @default
+             */
+            coverage: string;
+            /** Stats */
+            stats?: {
+                [key: string]: unknown;
+            };
+            /** Errors */
+            errors?: unknown[];
+        };
+        /** ExtAppRunResponse */
+        ExtAppRunResponse: {
+            /**
+             * Recorded
+             * @default true
+             */
+            recorded: boolean;
+            run: components["schemas"]["ConnectedAppRunDto"];
+        };
+        /** ExtProposeCorporateActionRequest */
+        ExtProposeCorporateActionRequest: {
+            /** Operations */
+            operations: {
+                [key: string]: unknown;
+            }[];
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            } | {
+                [key: string]: unknown;
+            }[] | null;
+            /** Choices */
+            choices?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Retry Key */
+            retry_key?: string | null;
+            /** Title */
+            title?: string | null;
+        };
+        /** ExtProposeTransactionChangesRequest */
+        ExtProposeTransactionChangesRequest: {
+            /** Changes */
+            changes: {
+                [key: string]: unknown;
+            }[];
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            } | {
+                [key: string]: unknown;
+            }[] | null;
+            /** Retry Key */
+            retry_key?: string | null;
+            /** Title */
+            title?: string | null;
+        };
+        /** ExtSubmissionReceiptDto */
+        ExtSubmissionReceiptDto: {
+            /** Submission Id */
+            submission_id: number;
+            /**
+             * State
+             * @default queued
+             */
+            state: string;
+            /**
+             * Deduplicated
+             * @default false
+             */
+            deduplicated: boolean;
+        };
+        /** ExtSubmitStatementRequest */
+        ExtSubmitStatementRequest: {
+            /** Statement */
+            statement: {
+                [key: string]: unknown;
+            };
+            /** Retry Key */
+            retry_key?: string | null;
+            /** Title */
+            title?: string | null;
+        };
         /** FixedDepositChangeResponse */
         FixedDepositChangeResponse: {
             /** Instrument Id */
@@ -5044,6 +5510,13 @@ export interface components {
              * @default false
              */
             transcribed_by_agent: boolean;
+            /**
+             * Auto Applied
+             * @default false
+             */
+            auto_applied: boolean;
+            /** Producer Label */
+            producer_label?: string | null;
         };
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {
@@ -5835,8 +6308,11 @@ export interface components {
         McpTokenCreateRequest: {
             /** Label */
             label: string;
-            /** Expires In Days */
-            expires_in_days?: number | null;
+            /**
+             * Expires In Days
+             * @default 365
+             */
+            expires_in_days: number | null;
             /** Pan Ids */
             pan_ids?: string[] | null;
             /**
@@ -5849,6 +6325,12 @@ export interface components {
              * @description Explicit permission list from {'read', 'submit', 'propose'}.
              */
             permissions?: string[] | null;
+            /**
+             * Auto Apply Cas
+             * @description Opt-in auto-apply for verified, password-protected CAS PDFs (requires 'submit').
+             * @default false
+             */
+            auto_apply_cas: boolean;
         };
         /** McpTokenCreatedResponse */
         McpTokenCreatedResponse: {
@@ -5864,6 +6346,11 @@ export interface components {
             expires_at?: string | null;
             /** Permissions */
             permissions?: string[];
+            /**
+             * Auto Apply Cas
+             * @default false
+             */
+            auto_apply_cas: boolean;
             /** Allowed Pans */
             allowed_pans?: components["schemas"]["McpTokenPanDto"][] | null;
         };
@@ -5890,10 +6377,21 @@ export interface components {
              * @default false
              */
             expired: boolean;
+            /**
+             * Expiring Soon
+             * @default false
+             */
+            expiring_soon: boolean;
             /** Permissions */
             permissions?: string[];
+            /**
+             * Auto Apply Cas
+             * @default false
+             */
+            auto_apply_cas: boolean;
             /** Allowed Pans */
             allowed_pans?: components["schemas"]["McpTokenPanDto"][] | null;
+            last_run?: components["schemas"]["ConnectedAppRunDto"] | null;
         };
         /**
          * McpTokenPanDto
@@ -5904,6 +6402,11 @@ export interface components {
             pan_id: string;
             /** Label */
             label: string;
+        };
+        /** McpTokenUpdateRequest */
+        McpTokenUpdateRequest: {
+            /** Auto Apply Cas */
+            auto_apply_cas: boolean;
         };
         /** MetaResponse */
         MetaResponse: {
@@ -7323,6 +7826,8 @@ export interface components {
             owner_choices?: {
                 [key: string]: unknown;
             } | null;
+            /** Password */
+            password?: string | null;
         };
         /** ReviewChangeSetOpEffectDto */
         ReviewChangeSetOpEffectDto: {
@@ -7516,6 +8021,15 @@ export interface components {
              * @default false
              */
             out_of_scope_pan: boolean;
+            /** Storage */
+            storage?: string | null;
+            /**
+             * Auto Apply Attempted
+             * @default false
+             */
+            auto_apply_attempted: boolean;
+            /** Auto Apply Reasons */
+            auto_apply_reasons?: string[];
             /**
              * Option Count
              * @default 0
@@ -7604,6 +8118,15 @@ export interface components {
              * @default false
              */
             out_of_scope_pan: boolean;
+            /** Storage */
+            storage?: string | null;
+            /**
+             * Auto Apply Attempted
+             * @default false
+             */
+            auto_apply_attempted: boolean;
+            /** Auto Apply Reasons */
+            auto_apply_reasons?: string[];
             /**
              * Option Count
              * @default 0
@@ -7724,6 +8247,8 @@ export interface components {
             owner_choices?: {
                 [key: string]: unknown;
             } | null;
+            /** Password */
+            password?: string | null;
         };
         /** ReviewPreviewResponse */
         ReviewPreviewResponse: {
@@ -7859,6 +8384,12 @@ export interface components {
             unconfirmed_accounts?: components["schemas"]["ReviewStatementUnconfirmedAccountDto"][];
             /** Diff Events */
             diff_events?: components["schemas"]["ReviewStatementDiffEventDto"][];
+            /** Depository Groups */
+            depository_groups?: components["schemas"]["DepositoryGroupDto"][];
+            /** Settled Depository */
+            settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
+            /** Auto Apply Reasons */
+            auto_apply_reasons?: string[];
             /** Warnings */
             warnings?: string[];
         };
@@ -12192,6 +12723,74 @@ export interface operations {
             };
         };
     };
+    delete_mcp_token_api_settings_mcp_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_mcp_token_api_settings_mcp_tokens__token_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpTokenUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpTokenDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_pause_mcp_token_api_settings_mcp_tokens__token_id__pause_post: {
         parameters: {
             query?: never;
@@ -12226,39 +12825,6 @@ export interface operations {
         };
     };
     post_resume_mcp_token_api_settings_mcp_tokens__token_id__resume_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                token_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_mcp_token_api_settings_mcp_tokens__token_id__delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -12883,6 +13449,667 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_list_pans_api_ext_pans_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    ext_get_overview_api_ext_overview_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_data_health_api_ext_data_health_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_holdings_api_ext_holdings_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_unmatched_sales_api_ext_unmatched_sales_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_lots_api_ext_lots_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                instrument_id?: number | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_list_events_api_ext_events_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                instrument_id?: number | null;
+                event_type?: string | null;
+                from_date?: string | null;
+                to_date?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_reconcile_api_ext_reconcile_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_jobs_api_ext_jobs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_realized_gains_api_ext_realized_gains_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                fy?: string | null;
+                include_rows?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_tax_harvesting_api_ext_tax_harvesting_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                fy?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_look_through_api_ext_look_through_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: "all" | "mutual_funds" | "stocks" | "etfs" | "equity" | "nps" | "fixed_gold";
+                as_of?: string | null;
+                top_n?: number;
+                min_overlap_pct?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_income_api_ext_income_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                fy?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_corporate_action_feed_api_ext_corporate_action_feed_get: {
+        parameters: {
+            query?: {
+                isin?: string | null;
+                symbol?: string | null;
+                exchange?: ("NSE" | "BSE") | null;
+                category?: string | null;
+                from_date?: string | null;
+                to_date?: string | null;
+                held_only?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_get_statement_schema_api_ext_statement_schema_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    ext_submit_statement_api_ext_submit_statement_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtSubmitStatementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtSubmissionReceiptDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_submit_file_api_ext_submit_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtSubmissionReceiptDto"];
+                };
+            };
+        };
+    };
+    ext_propose_corporate_action_api_ext_propose_corporate_action_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtProposeCorporateActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtSubmissionReceiptDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_propose_transaction_changes_api_ext_propose_transaction_changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtProposeTransactionChangesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtSubmissionReceiptDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ext_post_app_run_api_ext_app_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtAppRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtAppRunResponse"];
                 };
             };
             /** @description Validation Error */

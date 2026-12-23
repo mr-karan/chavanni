@@ -47,6 +47,17 @@ function formatPermissions(perms?: string[]): string {
   return list.join(", ");
 }
 
+function formatLastSeen(iso: string): string {
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return "Last seen just now";
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return mins <= 1 ? "Last seen just now" : `Last seen ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Last seen ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `Last seen ${days} day${days === 1 ? "" : "s"} ago`;
+}
+
 export const SettingsMcpTab: React.FC<{
   summary: SettingsSummaryResponse | null;
   mcpTokens: McpTokenDto[];
@@ -71,8 +82,10 @@ export const SettingsMcpTab: React.FC<{
     label: string,
     expiresInDays: number | null,
     panIds: string[] | null,
-    preset?: McpPreset
+    preset?: McpPreset,
+    autoApplyCas?: boolean
   ) => Promise<McpTokenCreatedResponse>;
+  onToggleAutoApplyCas?: (id: number, enabled: boolean) => Promise<void>;
   onPauseMcpToken?: (id: number) => Promise<void>;
   onResumeMcpToken?: (id: number) => Promise<void>;
   onRevokeMcpToken: (id: number) => Promise<void>;
@@ -103,6 +116,7 @@ export const SettingsMcpTab: React.FC<{
   httpConfigSnippet,
   stdioConfigSnippet,
   onCreateMcpToken,
+  onToggleAutoApplyCas,
   onPauseMcpToken,
   onResumeMcpToken,
   onRevokeMcpToken,
@@ -111,7 +125,9 @@ export const SettingsMcpTab: React.FC<{
   setStatusMsg,
 }) => {
   const [tokenPreset, setTokenPreset] = useState<McpPreset>("read_only");
+  const [autoApplyCas, setAutoApplyCas] = useState(false);
   const [busyTokenId, setBusyTokenId] = useState<number | null>(null);
+  const presetHasSubmit = tokenPreset === "submit_only" || tokenPreset === "ai_agent";
 
   return (
     <div className="space-y-5">
@@ -125,11 +141,13 @@ export const SettingsMcpTab: React.FC<{
               </span>
             </h2>
             <p className="text-[12px] text-[var(--cv-ink-muted)] mt-1">
-              Allows AI clients on other machines to connect at{" "}
+              Allows AI clients and connected apps to connect via MCP at{" "}
               <span className="font-mono-code text-[var(--cv-ink)]">
                 {summary?.mcp_http_url || "/mcp"}
               </span>{" "}
-              using a Bearer token. Also available standalone via{" "}
+              and REST at{" "}
+              <span className="font-mono-code text-[var(--cv-ink)]">/api/ext</span> using a Bearer
+              token. Also available standalone via{" "}
               <span className="font-mono-code">chavanni mcp --http --port 8766</span>, which listens
               on this machine only and serves plain HTTP; put a TLS proxy in front before using it
               from another machine.
@@ -147,8 +165,8 @@ export const SettingsMcpTab: React.FC<{
                 await onUpdatePreferences({ mcp_http_enabled: nextBool ? "true" : "false" });
                 setStatusMsg(
                   nextBool
-                    ? "Network Streamable HTTP MCP enabled."
-                    : "Network Streamable HTTP MCP disabled."
+                    ? "Connected apps & MCP HTTP access enabled."
+                    : "Connected apps & MCP HTTP access disabled."
                 );
               } catch (err) {
                 setErrMsg(err instanceof Error ? err.message : "Failed to update preference");
@@ -160,11 +178,12 @@ export const SettingsMcpTab: React.FC<{
           role="note"
           className="p-3 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)]"
         >
-          <strong>Privacy note:</strong> tokens with <strong>read</strong> permission can read your
-          portfolio and send those figures to whatever external AI provider your client uses. Tokens
-          with <strong>submit</strong> or <strong>propose</strong> can never modify your ledger
-          directly — every submission waits in <strong>Inbox → To review</strong> for your explicit
-          approval.
+          <strong>Privacy note:</strong> any app or AI token with <strong>read</strong> permission
+          can read your portfolio and send those figures elsewhere. Tokens with{" "}
+          <strong>submit</strong> or <strong>propose</strong> wait in{" "}
+          <strong>Inbox → To review</strong> unless you explicitly turn on{" "}
+          <strong>Auto-apply CAS</strong> for that token (for email apps, DKIM is verified by the
+          email app while Chavanni enforces the other 5 checks server-side).
         </div>
       </div>
 
@@ -186,13 +205,15 @@ export const SettingsMcpTab: React.FC<{
                 tokenLabel,
                 tokenExpiry === "" ? null : Number(tokenExpiry),
                 tokenPanIds.length > 0 ? tokenPanIds : null,
-                tokenPreset
+                tokenPreset,
+                presetHasSubmit ? autoApplyCas : false
               );
               setCreatedToken(res);
               setTokenLabel("");
-              setTokenExpiry("90");
+              setTokenExpiry("365");
               setTokenPanIds([]);
               setTokenPreset("read_only");
+              setAutoApplyCas(false);
             } catch (err) {
               setErrMsg(err instanceof Error ? err.message : "Failed to create token");
             }
@@ -271,6 +292,30 @@ export const SettingsMcpTab: React.FC<{
               ))}
             </div>
           </fieldset>
+
+          {presetHasSubmit && (
+            <label className="flex items-start gap-2 p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                disabled={sampleMode}
+                checked={autoApplyCas}
+                onChange={(e) => setAutoApplyCas(e.target.checked)}
+              />
+              <div>
+                <div className="font-semibold text-[var(--cv-ink)]">
+                  Auto-apply verified CAS PDFs (off by default)
+                </div>
+                <p className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
+                  Only applies when all 6 checks pass: core CAS PDF parser, password-protected PDF
+                  unlocked by a saved secret in Settings, all accounts already known with zero
+                  conflicts/duplicates/blocking warnings, every PAN in scope, active unpaused token,
+                  and (for email) DKIM verified by the email app from an aligned CAS issuer domain.
+                  Anything else waits in Inbox → To review.
+                </p>
+              </div>
+            </label>
+          )}
 
           <fieldset className="text-[12px]" disabled={sampleMode}>
             <legend className="text-[var(--cv-ink-muted)] mb-1">
@@ -362,8 +407,8 @@ export const SettingsMcpTab: React.FC<{
                 <th>Label</th>
                 <th>Prefix</th>
                 <th>Permissions</th>
-                <th>Created</th>
-                <th>Last used</th>
+                <th>Auto-apply CAS</th>
+                <th>App activity</th>
                 <th>Expires</th>
                 <th>PANs</th>
                 <th>Status</th>
@@ -382,6 +427,9 @@ export const SettingsMcpTab: React.FC<{
                   const isRevoked = Boolean(t.revoked_at);
                   const isExpired = !isRevoked && Boolean(t.expired);
                   const isPaused = !isRevoked && !isExpired && Boolean(t.paused_at);
+                  const hasSubmit = (t.permissions ?? []).includes("submit");
+                  const run = t.last_run;
+                  const runErrors = run?.errors ?? [];
                   return (
                     <tr key={t.id}>
                       <td className="font-semibold">{t.label}</td>
@@ -389,12 +437,71 @@ export const SettingsMcpTab: React.FC<{
                       <td className="font-mono-code text-[11.5px]">
                         {formatPermissions(t.permissions)}
                       </td>
-                      <td className="font-mono-code text-[12px]">{formatIstDate(t.created_at)}</td>
-                      <td className="font-mono-code text-[12px]">
-                        {t.last_used_at ? formatIst(t.last_used_at) : "—"}
+                      <td className="text-[12px]">
+                        {hasSubmit && !isRevoked && !isExpired && onToggleAutoApplyCas ? (
+                          <ToggleSwitch
+                            checked={Boolean(t.auto_apply_cas)}
+                            disabled={sampleMode || busyTokenId === t.id}
+                            label={t.auto_apply_cas ? "On" : "Off"}
+                            ariaLabel={`Auto-apply CAS for ${t.label}`}
+                            onChange={async (nextVal) => {
+                              setErrMsg(null);
+                              setBusyTokenId(t.id);
+                              try {
+                                await onToggleAutoApplyCas(t.id, nextVal);
+                                setStatusMsg(
+                                  `Auto-apply CAS ${nextVal ? "enabled" : "disabled"} for '${t.label}'.`
+                                );
+                              } catch (err) {
+                                setErrMsg(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Failed to update auto-apply setting"
+                                );
+                              } finally {
+                                setBusyTokenId(null);
+                              }
+                            }}
+                          />
+                        ) : (
+                          <span className="text-[var(--cv-ink-muted)]">—</span>
+                        )}
+                      </td>
+                      <td className="text-[12px]">
+                        {run ? (
+                          <div className="space-y-0.5">
+                            <div title={formatIst(run.last_run_at)}>
+                              {formatLastSeen(run.last_run_at)}
+                            </div>
+                            {run.coverage && (
+                              <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                {run.coverage}
+                              </div>
+                            )}
+                            {runErrors.length > 0 && (
+                              <div className="text-[11px] text-[var(--cv-warning)] font-medium">
+                                {runErrors.length} error{runErrors.length === 1 ? "" : "s"}:{" "}
+                                {runErrors.join("; ")}
+                              </div>
+                            )}
+                          </div>
+                        ) : t.last_used_at ? (
+                          <span className="font-mono-code text-[12px]">
+                            {formatIst(t.last_used_at)}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--cv-ink-muted)]">—</span>
+                        )}
                       </td>
                       <td className="font-mono-code text-[12px]">
-                        {t.expires_at ? formatIstDate(t.expires_at) : "No expiry"}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{t.expires_at ? formatIstDate(t.expires_at) : "No expiry"}</span>
+                          {t.expiring_soon && !isRevoked && !isExpired && !isPaused && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold">
+                              Expiring soon
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="text-[12px]">
                         {t.allowed_pans

@@ -1580,7 +1580,7 @@ export const App: React.FC = () => {
                 await refreshData();
                 return res;
               }}
-              onCreateMcpToken={async (label, expiresInDays, panIds, preset) => {
+              onCreateMcpToken={async (label, expiresInDays, panIds, preset, autoApplyCas) => {
                 const res = await apiJson<McpTokenCreatedResponse>("/api/settings/mcp-tokens", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -1589,10 +1589,19 @@ export const App: React.FC = () => {
                     expires_in_days: expiresInDays,
                     pan_ids: panIds,
                     ...(preset ? { preset } : {}),
+                    auto_apply_cas: Boolean(autoApplyCas),
                   }),
                 });
                 await refreshData();
                 return res;
+              }}
+              onToggleAutoApplyCas={async (id, enabled) => {
+                await apiJson(`/api/settings/mcp-tokens/${id}`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ auto_apply_cas: enabled }),
+                });
+                await refreshData();
               }}
               onPauseMcpToken={async (id) => {
                 await apiJson(`/api/settings/mcp-tokens/${id}/pause`, { method: "POST" });

@@ -14,6 +14,8 @@ const imports = [
     status: "committed",
     event_count: 2,
     transcribed_by_agent: false,
+    auto_applied: false,
+    producer_label: null,
   },
 ];
 
@@ -115,5 +117,25 @@ describe("InboxHistoryTab", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Read this file again" }));
     await waitFor(() => expect(setError).toHaveBeenCalledWith(missing.message));
+  });
+
+  it("shows Auto-applied badge with producer label for auto-applied CAS imports", () => {
+    render(
+      <InboxHistoryTab
+        s={state()}
+        imports={[
+          {
+            ...imports[0],
+            id: 9,
+            filename: "cams_cas.pdf",
+            source_kind: "cas_cams",
+            auto_applied: true,
+            producer_label: "Email CAS",
+          },
+        ]}
+        onReverseImport={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Auto-applied · Email CAS")).toBeTruthy();
   });
 });

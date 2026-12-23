@@ -125,6 +125,11 @@ export const InboxHistoryTab: React.FC<{
                   <td className="font-semibold">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>{maskPanText(imp.filename)}</span>
+                      {imp.auto_applied && (
+                        <span className="px-1.5 py-0.5 text-[10px] rounded-[2px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
+                          Auto-applied{imp.producer_label ? ` · ${imp.producer_label}` : ""}
+                        </span>
+                      )}
                       {imp.transcribed_by_agent && (
                         <span className="px-1.5 py-0.5 text-[10px] rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold">
                           Transcribed by an agent

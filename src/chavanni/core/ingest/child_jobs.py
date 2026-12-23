@@ -89,6 +89,7 @@ def statement_to_jsonable(statement: ParsedStatement) -> dict[str, Any]:
         "warnings": list(statement.warnings),
         "column_mapping": encode_scalar(statement.column_mapping),
         "transcribed_by_agent": bool(statement.transcribed_by_agent),
+        "password_protected": bool(statement.password_protected),
     }
 
 
@@ -110,6 +111,8 @@ def statement_from_jsonable(data: dict[str, Any]) -> ParsedStatement:
         warnings=[str(w) for w in (data.get("warnings") or [])],
         column_mapping=decode_scalar(data.get("column_mapping")),
         transcribed_by_agent=bool(data.get("transcribed_by_agent", False)),
+        # Fail closed if missing or malformed (must be an explicit boolean True).
+        password_protected=(data.get("password_protected") is True),
     )
 
 

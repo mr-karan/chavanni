@@ -2491,6 +2491,8 @@ class ImportFileDto(BaseModel):
     status: str
     event_count: int
     transcribed_by_agent: bool = False
+    auto_applied: bool = False
+    producer_label: str | None = None
 
 
 class UndoDecisionDto(BaseModel):
@@ -2881,6 +2883,16 @@ class McpTokenPanDto(BaseModel):
     label: str
 
 
+class ConnectedAppRunDto(BaseModel):
+    app_name: str = ""
+    app_version: str = ""
+    last_run_at: str
+    last_success_at: str | None = None
+    coverage: str = ""
+    stats: dict[str, int | float | bool | str] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+
+
 class McpTokenDto(BaseModel):
     id: int
     label: str
@@ -2892,9 +2904,12 @@ class McpTokenDto(BaseModel):
     # None = the token never expires.
     expires_at: str | None = None
     expired: bool = False
+    expiring_soon: bool = False
     permissions: list[str] = Field(default_factory=lambda: ["read"])
+    auto_apply_cas: bool = False
     # None = the token can read every PAN.
     allowed_pans: list[McpTokenPanDto] | None = None
+    last_run: ConnectedAppRunDto | None = None
 
 
 class McpTokenCreatedResponse(BaseModel):
@@ -2904,13 +2919,14 @@ class McpTokenCreatedResponse(BaseModel):
     token: str
     expires_at: str | None = None
     permissions: list[str] = Field(default_factory=lambda: ["read"])
+    auto_apply_cas: bool = False
     allowed_pans: list[McpTokenPanDto] | None = None
 
 
 class McpTokenCreateRequest(BaseModel):
     label: str
-    # Days until the token stops working; omit for a token that never expires.
-    expires_in_days: int | None = Field(default=None, ge=1, le=MCP_TOKEN_MAX_DAYS)
+    # Days until the token stops working; defaults to 365 days (1 year). Pass explicit null for never.
+    expires_in_days: int | None = Field(default=365, ge=1, le=MCP_TOKEN_MAX_DAYS)
     # Opaque PAN ids (from /api/meta) the token may read; omit to allow every PAN.
     pan_ids: list[str] | None = None
     preset: str | None = Field(
@@ -2921,6 +2937,54 @@ class McpTokenCreateRequest(BaseModel):
         default=None,
         description="Explicit permission list from {'read', 'submit', 'propose'}.",
     )
+    auto_apply_cas: bool = Field(
+        default=False,
+        description="Opt-in auto-apply for verified, password-protected CAS PDFs (requires 'submit').",
+    )
+
+
+class McpTokenUpdateRequest(BaseModel):
+    auto_apply_cas: bool
+
+
+class ExtSubmissionReceiptDto(BaseModel):
+    submission_id: int
+    state: str = "queued"
+    deduplicated: bool = False
+
+
+class ExtSubmitStatementRequest(BaseModel):
+    statement: dict[str, Any]
+    retry_key: str | None = None
+    title: str | None = None
+
+
+class ExtProposeCorporateActionRequest(BaseModel):
+    operations: list[dict[str, Any]]
+    evidence: dict[str, Any] | list[dict[str, Any]] | None = None
+    choices: list[dict[str, Any]] | None = None
+    retry_key: str | None = None
+    title: str | None = None
+
+
+class ExtProposeTransactionChangesRequest(BaseModel):
+    changes: list[dict[str, Any]]
+    evidence: dict[str, Any] | list[dict[str, Any]] | None = None
+    retry_key: str | None = None
+    title: str | None = None
+
+
+class ExtAppRunRequest(BaseModel):
+    app_name: str = ""
+    app_version: str = ""
+    coverage: str = ""
+    stats: dict[str, Any] = Field(default_factory=dict)
+    errors: list[Any] = Field(default_factory=list)
+
+
+class ExtAppRunResponse(BaseModel):
+    recorded: bool = True
+    run: ConnectedAppRunDto
 
 
 class ReviewEvidenceDto(BaseModel):
@@ -2960,6 +3024,9 @@ class ReviewItemSummaryDto(BaseModel):
     source_count: int = 1
     transcribed_by_agent: bool = False
     out_of_scope_pan: bool = False
+    storage: str | None = None
+    auto_apply_attempted: bool = False
+    auto_apply_reasons: list[str] = Field(default_factory=list)
     option_count: int = 0
     inferred_from_prices: bool = False
     needs_details: bool = False
@@ -3144,11 +3211,15 @@ class ReviewStatementPreviewDto(BaseModel):
     snapshot_count: int
     unconfirmed_accounts: list[ReviewStatementUnconfirmedAccountDto] = Field(default_factory=list)
     diff_events: list[ReviewStatementDiffEventDto] = Field(default_factory=list)
+    depository_groups: list[DepositoryGroupDto] = Field(default_factory=list)
+    settled_depository: list[SettledDepositoryRowDto] = Field(default_factory=list)
+    auto_apply_reasons: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
 class ReviewPreviewRequest(BaseModel):
     owner_choices: dict[str, Any] | None = None
+    password: str | None = None
 
 
 class ReviewPreviewResponse(BaseModel):
@@ -3165,6 +3236,7 @@ class ReviewPreviewResponse(BaseModel):
 class ReviewApproveRequest(BaseModel):
     preview_revision: str
     owner_choices: dict[str, Any] | None = None
+    password: str | None = None
 
 
 class ReviewRejectRequest(BaseModel):

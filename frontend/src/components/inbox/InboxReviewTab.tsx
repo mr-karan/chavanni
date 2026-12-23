@@ -92,6 +92,8 @@ export const InboxReviewTab: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [staleMessage, setStaleMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [pdfPassword, setPdfPassword] = useState("");
+  const [passwordRequired, setPasswordRequired] = useState(false);
   const detailReqSeqRef = useRef(0);
 
   const loadList = useCallback(async () => {
@@ -122,6 +124,8 @@ export const InboxReviewTab: React.FC<{
       setLoadingDetail(true);
       setError(null);
       setStaleMessage(null);
+      setPasswordRequired(false);
+      setPdfPassword("");
       try {
         const d = await apiJson<ReviewItemDetailDto>(`/api/review-items/${itemId}`);
         if (detailReqSeqRef.current !== reqId) return;
@@ -142,7 +146,12 @@ export const InboxReviewTab: React.FC<{
         }
       } catch (err) {
         if (detailReqSeqRef.current !== reqId) return;
-        setError(err instanceof Error ? err.message : "Failed to load item preview.");
+        const msg = err instanceof Error ? err.message : "Failed to load item preview.";
+        if (msg.toLowerCase().includes("password")) {
+          setPasswordRequired(true);
+          setPreview(null);
+        }
+        setError(msg);
       } finally {
         if (detailReqSeqRef.current === reqId) {
           setLoadingDetail(false);
@@ -161,10 +170,14 @@ export const InboxReviewTab: React.FC<{
     }
   }, [selectedId, loadDetailAndPreview]);
 
-  const refreshPreview = async (nextChoices?: Record<string, unknown>) => {
+  const refreshPreview = async (
+    nextChoices?: Record<string, unknown>,
+    passwordOverride?: string
+  ) => {
     if (!detail) return;
     const reqId = ++detailReqSeqRef.current;
     const choices = nextChoices ?? ownerChoices;
+    const effPassword = passwordOverride !== undefined ? passwordOverride : pdfPassword;
     setBusyAction("preview");
     setError(null);
     setStaleMessage(null);
@@ -172,14 +185,22 @@ export const InboxReviewTab: React.FC<{
       const p = await apiJson<ReviewPreviewResponse>(`/api/review-items/${detail.id}/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ owner_choices: choices }),
+        body: JSON.stringify({
+          owner_choices: choices,
+          ...(effPassword ? { password: effPassword } : {}),
+        }),
       });
       if (detailReqSeqRef.current !== reqId) return;
+      setPasswordRequired(false);
       setPreview(p);
       setOwnerChoices((p.owner_choices as Record<string, unknown>) ?? choices);
     } catch (err) {
       if (detailReqSeqRef.current !== reqId) return;
-      setError(err instanceof Error ? err.message : "Failed to refresh preview.");
+      const msg = err instanceof Error ? err.message : "Failed to refresh preview.";
+      if (msg.toLowerCase().includes("password")) {
+        setPasswordRequired(true);
+      }
+      setError(msg);
     } finally {
       if (detailReqSeqRef.current === reqId) {
         setBusyAction(null);
@@ -201,10 +222,13 @@ export const InboxReviewTab: React.FC<{
         body: JSON.stringify({
           preview_revision: preview.preview_revision,
           owner_choices: ownerChoices,
+          ...(pdfPassword ? { password: pdfPassword } : {}),
         }),
       });
       setDetail(updated);
       setPreview(null);
+      setPdfPassword("");
+      setPasswordRequired(false);
       setStatusMessage(`Approved "${updated.title}".`);
       await loadList();
       await onMutated?.();
@@ -1340,6 +1364,53 @@ export const InboxReviewTab: React.FC<{
                 )}
 
                 {/* Statement preview */}
+                {detail.kind === "statement" &&
+                  (detail.auto_apply_reasons ?? []).length > 0 && (
+                    <div
+                      role="note"
+                      className="p-3 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px] space-y-1"
+                    >
+                      <div className="font-semibold">Waited for manual review:</div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {(detail.auto_apply_reasons ?? []).map((reason, idx) => (
+                          <li key={idx}>{reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                {detail.kind === "statement" && detail.state === "pending" && passwordRequired && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void refreshPreview(ownerChoices, pdfPassword);
+                    }}
+                    className="p-3 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2 text-[12px]"
+                  >
+                    <div className="font-semibold">This PDF is password-protected</div>
+                    <p className="text-[var(--cv-ink-muted)]">
+                      Enter the statement password to preview and approve it (never saved to disk).
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        value={pdfPassword}
+                        onChange={(e) => setPdfPassword(e.target.value)}
+                        placeholder="Statement PDF password"
+                        aria-label="Statement PDF password"
+                        className="flex-1 min-w-[200px] px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!pdfPassword || busyAction !== null}
+                        className="px-3 py-1 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+                      >
+                        Unlock &amp; preview
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 {stmtPrev && (
                   <div className="space-y-4">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">

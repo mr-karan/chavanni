@@ -207,6 +207,7 @@ class ParsedStatement:
     column_mapping: dict[str, Any] | None = None
     recipe: AppliedRecipe | None = None
     transcribed_by_agent: bool = False
+    password_protected: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +359,17 @@ class ImportPreview:
     last_event_id: int | None = None
     fd_matches: dict[str, int | None] = field(default_factory=dict)
     transcribed_by_agent: bool = False
+    # Structured informational notices (routine holdings changes, saved-secret unlock note).
+    # Kept in `warnings` too for UI/backward compatibility, while `blocking_warnings` excludes them.
+    info_notes: list[str] = field(default_factory=list)
+    password_protected: bool = False
+    unlocked_by_saved_secret: bool = False
+    existing_account_ids: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def blocking_warnings(self) -> list[str]:
+        info = set(self.info_notes)
+        return [w for w in self.warnings if w not in info]
 
     @property
     def new_count(self) -> int:

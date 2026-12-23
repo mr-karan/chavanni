@@ -315,22 +315,27 @@ def _finish_running_jobs(staged: Path) -> None:
 
 
 def _pause_write_mcp_tokens(conn: sqlite3.Connection, now: str) -> None:
-    """Pause active MCP tokens that can submit statements or propose changes after a restore."""
+    """Pause active MCP tokens that can submit statements, propose changes, or auto-apply after a restore."""
     cols = {
         str(row[1])
         for row in conn.execute("PRAGMA table_info(mcp_tokens)").fetchall()
     }
     if "permissions" not in cols or "paused_at" not in cols:
         return
+    auto_apply_clause = " OR auto_apply_cas = 1" if "auto_apply_cas" in cols else ""
     conn.execute(
-        """
+        f"""
         UPDATE mcp_tokens
         SET paused_at = COALESCE(paused_at, ?)
         WHERE revoked_at IS NULL
-          AND json_valid(permissions)
-          AND EXISTS (
-              SELECT 1 FROM json_each(permissions)
-              WHERE value IN ('submit', 'propose')
+          AND (
+              (
+                  json_valid(permissions)
+                  AND EXISTS (
+                      SELECT 1 FROM json_each(permissions)
+                      WHERE value IN ('submit', 'propose')
+                  )
+              ){auto_apply_clause}
           )
         """,
         (now,),

@@ -490,7 +490,14 @@ def get_data_health(
             today.isoformat(),
             table_stamp(
                 conn,
-                ("app_settings", "job_runs", "price_feed_candidates", "candidate_instruments"),
+                (
+                    "app_settings",
+                    "job_runs",
+                    "price_feed_candidates",
+                    "candidate_instruments",
+                    "mcp_tokens",
+                    "connected_app_runs",
+                ),
             ),
             backup_state_stamp(conn, cfg),
             tuple(sorted(cfg.staleness_days.items())),
@@ -510,6 +517,7 @@ def get_data_health(
             family_scope="Family",
             today=today,
             replay=ledger_cache.replay(ledger),
+            include_token_warnings=True,
         ),
         key_check=key_fn,
     )

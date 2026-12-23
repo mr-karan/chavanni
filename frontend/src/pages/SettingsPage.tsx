@@ -49,8 +49,10 @@ export interface SettingsPageProps {
     label: string,
     expiresInDays: number | null,
     panIds: string[] | null,
-    preset?: McpPreset
+    preset?: McpPreset,
+    autoApplyCas?: boolean
   ) => Promise<McpTokenCreatedResponse>;
+  onToggleAutoApplyCas?: (id: number, enabled: boolean) => Promise<void>;
   onPauseMcpToken?: (id: number) => Promise<void>;
   onResumeMcpToken?: (id: number) => Promise<void>;
   onRevokeMcpToken: (id: number) => Promise<void>;
@@ -118,6 +120,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   accounts,
   onUpdatePreferences,
   onCreateMcpToken,
+  onToggleAutoApplyCas,
   onPauseMcpToken,
   onResumeMcpToken,
   onRevokeMcpToken,
@@ -143,8 +146,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   );
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
   const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
-  // "" = never expires; otherwise a number of days. New tokens expire after 90 days unless changed.
-  const [tokenExpiry, setTokenExpiry] = useState("90");
+  // "" = never expires; otherwise a number of days. New tokens expire after 1 year (365 days) unless changed.
+  const [tokenExpiry, setTokenExpiry] = useState("365");
   // Empty = every PAN; otherwise the opaque ids of the PANs the token may read.
   const [tokenPanIds, setTokenPanIds] = useState<string[]>([]);
   const [newRecoveryKey, setNewRecoveryKey] = useState<RecoveryKeyCreatedResponse | null>(null);
@@ -507,6 +510,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           httpConfigSnippet={httpConfigSnippet}
           stdioConfigSnippet={stdioConfigSnippet}
           onCreateMcpToken={onCreateMcpToken}
+          onToggleAutoApplyCas={onToggleAutoApplyCas}
           onPauseMcpToken={onPauseMcpToken}
           onResumeMcpToken={onResumeMcpToken}
           onRevokeMcpToken={onRevokeMcpToken}

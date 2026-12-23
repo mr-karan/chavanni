@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chavanni-imap-cas"
+version = "0.1.0"
+description = "Standalone read-only IMAP CAS statement fetcher for Chavanni"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "dkimpy>=1.1.8",
+    "dnspython>=2.6.0",
+    "httpx>=0.28.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "cryptography>=44.0.0",
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+chavanni-imap-cas = "chavanni_imap_cas.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chavanni_imap_cas"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

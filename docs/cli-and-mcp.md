@@ -12,7 +12,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and Streamable HTTP `/mcp`; prints the local URL. Passkeys require `localhost` or a domain name. |
 | `chavanni scheduler [--poll-seconds 20]` | Run the database-backed IST scheduler for sync and backup jobs. This is the only scheduler. |
 | `chavanni mcp [--sample] [--read-only] [--http] [--host 127.0.0.1] [--port 8766]` | Run the MCP server over stdio (default: `read`, `submit`, `propose`; pass `--read-only` to restrict to read tools) or standalone Streamable HTTP (`--http`, plain HTTP, loopback by default). |
-| `chavanni mcp-token create [--label ...] [--preset read-only\|submit-only\|ai-agent \| --permission ...] [--expires-in-days N \| --no-expiry] [--pan-id <id> ...]` | Create an MCP Bearer token. Default preset is `read-only`; default expiry 90 days (range 1–3650); repeat `--pan-id` to limit PANs. |
+| `chavanni mcp-token create [--label ...] [--preset read-only\|submit-only\|ai-agent \| --permission ...] [--expires-in-days N \| --no-expiry] [--pan-id <id> ...]` | Create an MCP / Connected app Bearer token. Default preset is `read-only`; default expiry 365 days / 1 year (range 1–3650); repeat `--pan-id` to limit PANs. |
 | `chavanni mcp-token list` | List tokens with permissions and status (`ACTIVE`, `PAUSED`, `EXPIRED`, `REVOKED`). Read-only; creates or upgrades nothing. |
 | `chavanni mcp-token pause <token_id>` / `resume <token_id>` | Temporarily pause or resume an active token without revoking it. |
 | `chavanni mcp-token revoke <token_id>` | Permanently revoke a token. |
@@ -102,3 +102,54 @@ Chavanni separates **core exchange data ingestion** (`sync-corporate-actions`) f
    ```
 4. Prompt your agent to inspect the feed and propose exact terms (including demerger cost splits from official circulars such as Jio Financial / ITC Hotels):
    > Call `get_corporate_action_feed` (with `held_only=true`) and `get_holdings`. For any split, bonus, ISIN change, or demerger affecting my holdings, verify the official exchange circular (including the statutory cost-of-acquisition split percentage for demergers) and call `propose_corporate_action` with the exact operations and evidence URL/quote so I can inspect the before/after impact and approve in Inbox → To review.
+
+## Connected apps REST API (`/api/ext/*`)
+
+Connected apps share the same Bearer tokens (`Authorization: Bearer chv_...`), PAN scope, permission presets, and single `mcp_http_enabled` switch in **Settings → Connected apps & AI**. `/api/ext/*` never accepts browser session cookies or `?pan=` query parameters (pass opaque `?pan_id=<id>` from `GET /api/ext/pans`), and refuses writes in Sample Data mode.
+
+### Read endpoints (`read` permission, `connect_ro` only)
+
+Every MCP read tool has a 1:1 REST mirror:
+
+- `GET /api/ext/pans`
+- `GET /api/ext/overview` (`pan_id`, `bucket`, `as_of`)
+- `GET /api/ext/data-health` (`pan_id`, `bucket`, `as_of`)
+- `GET /api/ext/holdings` (`pan_id`, `bucket`, `as_of`)
+- `GET /api/ext/unmatched-sales` (`pan_id`, `bucket`, `as_of`)
+- `GET /api/ext/lots` (`pan_id`, `instrument_id`, `bucket`, `as_of`)
+- `GET /api/ext/events` (`pan_id`, `instrument_id`, `event_type`, `from_date`, `to_date`, `limit`, `offset`)
+- `GET /api/ext/reconcile` (`pan_id`, `bucket`)
+- `GET /api/ext/jobs` (`limit`)
+- `GET /api/ext/realized-gains` (`pan_id`, `fy`, `include_rows`, `limit`)
+- `GET /api/ext/tax-harvesting` (`pan_id`, `fy`, `bucket`, `limit`)
+- `GET /api/ext/look-through` (`pan_id`, `bucket`, `as_of`, `top_n`, `min_overlap_pct`)
+- `GET /api/ext/income` (`pan_id`, `fy`)
+- `GET /api/ext/corporate-action-feed` (`isin`, `symbol`, `exchange`, `category`, `from_date`, `to_date`, `held_only`, `limit`)
+
+### Write & operational endpoints
+
+| Endpoint | Permission | Purpose |
+| --- | --- | --- |
+| `GET /api/ext/statement-schema` | `read` or `submit` | Returns the `statement-v1` JSON Schema and examples. |
+| `POST /api/ext/submit/statement` | `submit` | Queues a `statement-v1` JSON payload in Inbox (shares retry-key namespace with MCP). |
+| `POST /api/ext/submit/file` | `submit` | Multipart upload of a `.pdf`, `.csv`, or `.xlsx` file (≤ 20 MiB). Rejects any `password` field; returns uniform `{submission_id, state: "queued", deduplicated}`. |
+| `POST /api/ext/propose/corporate-action` | `propose` | Queues corporate action proposals in Inbox. |
+| `POST /api/ext/propose/transaction-changes` | `propose` | Queues bulk transaction edit/delete proposals in Inbox. |
+| `POST /api/ext/app-runs` | Any active token | Records a bounded run summary (coverage, counts, predefined error codes) shown as `Last seen ...` in Settings. |
+
+### Opt-in CAS auto-apply & DKIM trust boundary
+
+By default, every file uploaded to `POST /api/ext/submit/file` waits in **Inbox → To review**. You can explicitly turn on **Auto-apply CAS** per `submit`-capable token in **Settings → Connected apps & AI**. Even when enabled, a file auto-applies **only** when all 6 checks pass:
+
+1. Parsed by a core CAS PDF parser (`cas_cams`, `cas_kfintech`, `cas_mfcentral`, `cas_nsdl`, `cas_cdsl`).
+2. The PDF is password-protected (`FPDF_ERR_PASSWORD` on empty password) AND unlocked by a saved `cas_password*` secret in Chavanni Settings.
+3. All accounts are already known, every transaction row is `new`, zero depository questions, and zero blocking warnings.
+4. Every parsed holder PAN and matched account owner PAN is known and within the token's PAN scope.
+5. The token is active, unpaused, unexpired, has `submit` permission, and `auto_apply_cas` is ON at commit time.
+6. For `channel="email"`, DKIM passed and `email_from_domain` + `email_sender_domain` align and match a verified Indian CAS issuer domain (`camsonline.com`, `kfintech.com`, `mfcentral.com`, `nsdl.co.in`, `nsdl.com`, `cdslindia.com`, `cdslindia.co.in`). Note: DKIM is verified by the email app while Chavanni enforces the other 5 checks server-side.
+
+If any check fails, the file waits safely in **Inbox → To review** with the exact reasons shown to you. Auto-applied imports appear in **Inbox → History** with an **Auto-applied** badge and can be undone normally.
+
+### Official companion app: `chavanni-imap-cas`
+
+See [apps/imap-cas/README.md](../apps/imap-cas/README.md) for the standalone read-only IMAP CAS statement fetcher with cryptographic DKIM verification, Docker Compose, cron, and systemd examples.

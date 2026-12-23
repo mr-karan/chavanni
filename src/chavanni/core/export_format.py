@@ -338,6 +338,14 @@ LEFT_OUT_TABLES: dict[str, str] = {
     "alert_deliveries": (
         "Operational webhook delivery attempts and retry state; not part of the user's ledger."
     ),
+    "connected_app_runs": (
+        "Operational connected-app run summaries tied to local API tokens; SQLite and encrypted "
+        "full backups include them, not the plain ledger export."
+    ),
+    "review_item_files": (
+        "Raw uploaded files awaiting Inbox review; SQLite and encrypted full backups include "
+        "them, not the plain ledger export."
+    ),
 }
 
 # Cell values in CSV exports that a spreadsheet could run as a formula are prefixed with one

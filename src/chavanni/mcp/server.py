@@ -166,6 +166,31 @@ class TokenScope:
     token_id: int | None = None
     label: str = "Remote AI Agent"
     permissions: frozenset[str] = frozenset({"read"})
+    auto_apply_cas: bool = False
+
+
+def extract_bearer_token(scope: dict[str, Any]) -> tuple[str | None, str]:
+    """Extract a single `Authorization: Bearer <token>` from ASGI headers.
+
+    Rejects duplicate Authorization headers consistently across `/mcp` and `/api/ext/*`.
+    Returns `(token, status)` where `status` is `'ok'`, `'missing'`, `'duplicate'`, or `'invalid'`.
+    """
+    auth_values = [
+        bytes(value).decode("latin1")
+        for key, value in scope.get("headers", [])
+        if bytes(key).lower() == b"authorization"
+    ]
+    if not auth_values:
+        return None, "missing"
+    if len(auth_values) > 1:
+        return None, "duplicate"
+    raw = auth_values[0]
+    if not raw.lower().startswith("bearer "):
+        return None, "invalid"
+    token = raw[7:].strip()
+    if not token:
+        return None, "invalid"
+    return token, "ok"
 
 
 # Set by `BearerTokenMcpMiddleware` for the length of one request. Tools read it through
@@ -258,19 +283,22 @@ def _family_scope(ledger: Ledger) -> str:
     return "Selected PANs" if ledger.memo.get(_RESTRICTED_KEY) else "Family"
 
 
-def _restricted_allowed_pans(conn: sqlite3.Connection) -> set[str] | None:
-    """Return allowed PAN strings for a PAN-limited MCP token, or None when unrestricted."""
-    scope = _TOKEN_SCOPE.get()
-    if scope is None or scope.allowed_pan_ids is None:
+def _restricted_allowed_pans(
+    conn: sqlite3.Connection,
+    scope: TokenScope | None = None,
+) -> set[str] | None:
+    """Return allowed PAN strings for a PAN-limited token, or None when unrestricted."""
+    eff_scope = scope if scope is not None else _TOKEN_SCOPE.get()
+    if eff_scope is None or eff_scope.allowed_pan_ids is None:
         return None
-    if not scope.allowed_pan_ids:
+    if not eff_scope.allowed_pan_ids:
         return set()
-    marks = ",".join("?" for _ in scope.allowed_pan_ids)
+    marks = ",".join("?" for _ in eff_scope.allowed_pan_ids)
     return {
         str(r["pan"]).upper()
         for r in conn.execute(
             f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-            tuple(scope.allowed_pan_ids),
+            tuple(eff_scope.allowed_pan_ids),
         )
     }
 
@@ -518,7 +546,25 @@ def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
     return effective_staleness_days(conn, cfg)
 
 
-def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
+def _resolve_pan_id_only(ledger: Ledger, pan_id: str | None) -> str | None:
+    """Resolve strictly by opaque `pan_id` (used by REST `/api/ext/*`; never labels or masked PANs)."""
+    if pan_id is None or not pan_id.strip():
+        return None
+    q = pan_id.strip().lower()
+    matches = [
+        p
+        for p, info in ledger.pans.items()
+        if info.pan_id and info.pan_id.lower() == q
+    ]
+    if len(matches) == 1:
+        resolved = matches[0]
+        if ledger.memo.get(_RESTRICTED_KEY) and resolved not in ledger.pans:
+            raise ValueError("Unknown pan_id.")
+        return resolved
+    raise ValueError("Unknown pan_id.")
+
+
+def _resolve_pan_any(ledger: Ledger, pan: str | None) -> str | None:
     """Resolve an exact, masked (******844H), or label-matched PAN to its canonical key.
 
     For a token limited to some PANs only those are in `ledger`, so asking for any other PAN, by
@@ -528,6 +574,9 @@ def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
     if resolved is not None and ledger.memo.get(_RESTRICTED_KEY) and resolved not in ledger.pans:
         raise ValueError("That PAN is not available to this token.")
     return resolved
+
+
+_resolve_pan = _resolve_pan_any
 
 
 def _known_people_text(ledger: Ledger) -> str:
@@ -1010,109 +1059,57 @@ def _nps_payload(inst: Any) -> dict[str, Any] | None:
         "tax_note": NPS_TAX_NOTE,
     }
 
-def create_mcp_server(
-    config: Config | None = None,
+@dataclasses.dataclass(frozen=True, slots=True)
+class ExtReadService:
+    """Shared read-only portfolio service backing both MCP read tools and `/api/ext/*` REST routes."""
+
+    list_pans: Callable[..., list[dict[str, Any]]]
+    get_overview: Callable[..., dict[str, Any]]
+    get_data_health: Callable[..., dict[str, Any]]
+    get_holdings: Callable[..., dict[str, Any]]
+    get_unmatched_sales: Callable[..., dict[str, Any]]
+    get_lots: Callable[..., dict[str, Any]]
+    list_events: Callable[..., dict[str, Any]]
+    get_reconcile_status: Callable[..., list[dict[str, Any]]]
+    get_job_status: Callable[..., list[dict[str, Any]]]
+    get_corporate_action_feed: Callable[..., dict[str, Any]]
+    get_realized_gains: Callable[..., dict[str, Any]]
+    get_tax_harvesting: Callable[..., dict[str, Any]]
+    get_look_through: Callable[..., dict[str, Any]]
+    get_income_summary: Callable[..., dict[str, Any]]
+
+
+def create_ext_read_service(
+    config_getter: Callable[[], Config],
+    scope_getter: Callable[[], TokenScope],
     *,
-    ledger_cache: LedgerCache | None = None,
-    config_getter: Callable[[], Config] | None = None,
-    read_only: bool = False,
-) -> MCPServer:
-    _ = ledger_cache  # Read tools always stay strictly on connect_ro (issue #212).
-    initial_cfg = config_getter() if config_getter is not None else (config or Config.load())
-    get_cfg = config_getter or (lambda: initial_cfg)
-    source = "sample" if initial_cfg.sample_mode else "real"
-    stdio_permissions = (
-        frozenset({"read"}) if read_only else frozenset({"read", "submit", "propose"})
-    )
-    mcp = MCPServer(
-        "Chavanni",
-        instructions=(
-            f"Access to the {source} Chavanni data set. Read tools are strictly read-only; "
-            "write tools (`submit_statement`, `propose_corporate_action`, "
-            "`propose_transaction_changes`) only queue items for owner approval in Inbox. "
-            + (
-                "The CLI and MCP use the real installation unless --sample is passed."
-                if not initial_cfg.sample_mode
-                else "Sample data only; the real installation is not read or changed."
-            )
-        ),
-    )
+    pan_id_only: bool = False,
+) -> ExtReadService:
+    """Build the 14 shared `connect_ro`-only read handlers for an explicit `TokenScope`."""
+    get_cfg = config_getter
 
-    def _tool(fn):
-        """Register an MCP tool whose anticipated validation errors reach the client redacted."""
-
-        @functools.wraps(fn)
-        def wrapped(*args, **kwargs):
-            try:
-                return fn(*args, **kwargs)
-            except ToolError as exc:
-                raise ToolError(redact_text_keep_example(str(exc))) from exc
-            except (
-                ValueError,
-                PermissionError,
-                KeyError,
-                ReviewQueueError,
-                ReviewConflictError,
-                ReviewPayloadTooLargeError,
-            ) as exc:
-                raise ToolError(redact_text_keep_example(str(exc))) from exc
-
-        return mcp.tool()(wrapped)
-
-    # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
-    # turns this on; a request that reaches a tool without one is refused rather than served in full.
-    mcp.chavanni_require_token_scope = False  # type: ignore[attr-defined]
-
-    def _effective_scope() -> TokenScope:
-        scope = _TOKEN_SCOPE.get()
-        if scope is not None:
-            return scope
-        if mcp.chavanni_require_token_scope:  # type: ignore[attr-defined]
+    def _require_read_scope() -> TokenScope:
+        scope = scope_getter()
+        if scope is None:
             raise PermissionError("This request is not authorised.")
-        return TokenScope(
-            allowed_pan_ids=None,
-            token_id=None,
-            label="Local MCP (stdio)",
-            permissions=stdio_permissions,
-        )
-
-    def _require_any_permission(*required: str) -> TokenScope:
-        scope = _effective_scope()
-        if not any(perm in scope.permissions for perm in required):
-            needed = " or ".join(required)
-            raise PermissionError(
-                f"This MCP session does not have the '{needed}' permission."
-            )
+        if "read" not in scope.permissions:
+            raise PermissionError("This token does not have the 'read' permission.")
         return scope
 
     def _open_ro():
-        _require_any_permission("read")
+        _require_read_scope()
         return connect_ro(get_cfg().db_path)
 
-    def _open_rw_for_write(required_permission: str):
-        scope = _require_any_permission(required_permission)
-        conn = connect_rw(get_cfg().db_path)
-        if scope.token_id is not None:
-            fresh = recheck_mcp_token_write_permission(conn, scope.token_id, required_permission)
-            if fresh is None:
-                conn.close()
-                raise PermissionError(
-                    "This MCP token is no longer active, has been paused, or lacks the "
-                    f"'{required_permission}' permission."
-                )
-            scope = TokenScope(
-                allowed_pan_ids=fresh.allowed_pan_ids,
-                token_id=fresh.token_id,
-                label=fresh.label,
-                permissions=frozenset(fresh.permissions),
-            )
-        return conn, scope
+    def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
+        if pan_id_only:
+            return _resolve_pan_id_only(ledger, pan)
+        return _resolve_pan_any(ledger, pan)
 
     def _ledger(conn, as_of: date | None = None) -> Ledger:
         """Load the ledger strictly via the read-only connection, limited to allowed PANs."""
         ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
-        scope = _TOKEN_SCOPE.get()
-        if scope is None or scope.allowed_pan_ids is None:
+        scope = _require_read_scope()
+        if scope.allowed_pan_ids is None:
             return ledger
         wanted = set(scope.allowed_pan_ids)
         allowed = {
@@ -1142,7 +1139,6 @@ def create_mcp_server(
             memo={**restricted.memo, _OWNED_INSTRUMENTS_KEY: owned},
         )
 
-    @_tool
     def list_pans() -> list[dict[str, Any]]:
         """List household PANs (masked) with labels and active accounts."""
         conn = _open_ro()
@@ -1164,6 +1160,7 @@ def create_mcp_server(
             )
             out.append(
                 {
+                    "pan_id": info.pan_id,
                     "masked_pan": mask_pan(p),
                     # Mask any PAN-shaped label before returning it.
                     "label": redact_text(info.label),
@@ -1248,7 +1245,6 @@ def create_mcp_server(
             )
         return out
 
-    @_tool
     def get_overview(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1415,7 +1411,6 @@ def create_mcp_server(
             ),
         }
 
-    @_tool
     def get_data_health(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1451,7 +1446,6 @@ def create_mcp_server(
         finally:
             conn.close()
 
-    @_tool
     def get_holdings(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1603,7 +1597,6 @@ def create_mcp_server(
             for h in hs
         ]
 
-    @_tool
     def get_unmatched_sales(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1635,7 +1628,6 @@ def create_mcp_server(
             for s in compute_unmatched_sales(ledger, pan=eff_pan, bucket=bucket)
         ]
 
-    @_tool
     def get_lots(
         pan: str | None = None,
         instrument_id: int | None = None,
@@ -1756,7 +1748,6 @@ def create_mcp_server(
         out.sort(key=lambda r: (r["acq_date"] or r["recorded_on"] or "", r["instrument_name"]))
         return out
 
-    @_tool
     def list_events(
         pan: str | None = None,
         instrument_id: int | None = None,
@@ -1935,7 +1926,6 @@ def create_mcp_server(
             )
         return out
 
-    @_tool
     def get_reconcile_status(pan: str | None = None, bucket: BucketFilter = "all") -> list[dict[str, Any]]:
         """Compare statement closing balances against computed FIFO holdings."""
         conn = _open_ro()
@@ -1977,13 +1967,13 @@ def create_mcp_server(
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]
 
-    @_tool
     def get_job_status(limit: int = 10) -> list[dict[str, Any]]:
         """Return recent sync and backup job runs."""
         safe_limit = _clamp_limit(limit, maximum=200)
+        scope = _require_read_scope()
         conn = _open_ro()
         try:
-            restricted = _restricted_allowed_pans(conn) is not None
+            restricted = _restricted_allowed_pans(conn, scope) is not None
             rows = conn.execute(
                 "SELECT job_name, status, started_at, finished_at, summary, error FROM job_runs ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
@@ -2000,10 +1990,11 @@ def create_mcp_server(
                     item.get("error"),
                     item.get("status"),
                 )
+                if isinstance(item.get("error"), str):
+                    item["error"] = redact_text_keep_example(item["error"])[:240]
             out.append(item)
         return out
 
-    @_tool
     def get_corporate_action_feed(
         isin: str | None = None,
         symbol: str | None = None,
@@ -2020,9 +2011,10 @@ def create_mcp_server(
         from chavanni.core.jobs import latest_feed_check, latest_feed_run
 
         safe_limit = _clamp_limit(limit, maximum=500)
+        scope = _require_read_scope()
         conn = _open_ro()
         try:
-            allowed_pans = _restricted_allowed_pans(conn)
+            allowed_pans = _restricted_allowed_pans(conn, scope)
             restricted = allowed_pans is not None
             held = held_equity_instruments(conn, allowed_pans=allowed_pans)
             held_isins: set[str] = set()
@@ -2113,7 +2105,6 @@ def create_mcp_server(
         finally:
             conn.close()
 
-    @_tool
     def get_realized_gains(
         pan: str | None = None,
         fy: str | None = None,
@@ -2288,7 +2279,6 @@ def create_mcp_server(
             out["rows"] = merged_rows[:safe_limit]
         return out
 
-    @_tool
     def get_tax_harvesting(
         pan: str | None = None,
         fy: str | None = None,
@@ -2446,7 +2436,6 @@ def create_mcp_server(
         )
         return fam
 
-    @_tool
     def get_look_through(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -2496,7 +2485,6 @@ def create_mcp_server(
         ]
         return payload
 
-    @_tool
     def get_income_summary(pan: str | None = None, fy: str | None = None) -> dict[str, Any]:
         """Return dividend, SGB coupon, and EPF/PPF interest summary for an Indian FY."""
         target_fy = _resolve_fy(fy)
@@ -2608,6 +2596,138 @@ def create_mcp_server(
             ],
             "rules_disclaimer": RULES_DISCLAIMER,
         }
+
+    return ExtReadService(
+        list_pans=list_pans,
+        get_overview=get_overview,
+        get_data_health=get_data_health,
+        get_holdings=get_holdings,
+        get_unmatched_sales=get_unmatched_sales,
+        get_lots=get_lots,
+        list_events=list_events,
+        get_reconcile_status=get_reconcile_status,
+        get_job_status=get_job_status,
+        get_corporate_action_feed=get_corporate_action_feed,
+        get_realized_gains=get_realized_gains,
+        get_tax_harvesting=get_tax_harvesting,
+        get_look_through=get_look_through,
+        get_income_summary=get_income_summary,
+    )
+
+
+def create_mcp_server(
+    config: Config | None = None,
+    *,
+    ledger_cache: LedgerCache | None = None,
+    config_getter: Callable[[], Config] | None = None,
+    read_only: bool = False,
+) -> MCPServer:
+    _ = ledger_cache  # Read tools always stay strictly on connect_ro (issue #212).
+    initial_cfg = config_getter() if config_getter is not None else (config or Config.load())
+    get_cfg = config_getter or (lambda: initial_cfg)
+    source = "sample" if initial_cfg.sample_mode else "real"
+    stdio_permissions = (
+        frozenset({"read"}) if read_only else frozenset({"read", "submit", "propose"})
+    )
+    mcp = MCPServer(
+        "Chavanni",
+        instructions=(
+            f"Access to the {source} Chavanni data set. Read tools are strictly read-only; "
+            "write tools (`submit_statement`, `propose_corporate_action`, "
+            "`propose_transaction_changes`) only queue items for owner approval in Inbox. "
+            + (
+                "The CLI and MCP use the real installation unless --sample is passed."
+                if not initial_cfg.sample_mode
+                else "Sample data only; the real installation is not read or changed."
+            )
+        ),
+    )
+
+    def _tool(fn):
+        """Register an MCP tool whose anticipated validation errors reach the client redacted."""
+
+        @functools.wraps(fn)
+        def wrapped(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except ToolError as exc:
+                raise ToolError(redact_text_keep_example(str(exc))) from exc
+            except (
+                ValueError,
+                PermissionError,
+                KeyError,
+                ReviewQueueError,
+                ReviewConflictError,
+                ReviewPayloadTooLargeError,
+            ) as exc:
+                raise ToolError(redact_text_keep_example(str(exc))) from exc
+
+        return mcp.tool()(wrapped)
+
+    # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
+    # turns this on; a request that reaches a tool without one is refused rather than served in full.
+    mcp.chavanni_require_token_scope = False  # type: ignore[attr-defined]
+
+    def _effective_scope() -> TokenScope:
+        scope = _TOKEN_SCOPE.get()
+        if scope is not None:
+            return scope
+        if mcp.chavanni_require_token_scope:  # type: ignore[attr-defined]
+            raise PermissionError("This request is not authorised.")
+        return TokenScope(
+            allowed_pan_ids=None,
+            token_id=None,
+            label="Local MCP (stdio)",
+            permissions=stdio_permissions,
+        )
+
+    def _require_any_permission(*required: str) -> TokenScope:
+        scope = _effective_scope()
+        if not any(perm in scope.permissions for perm in required):
+            needed = " or ".join(required)
+            raise PermissionError(
+                f"This MCP session does not have the '{needed}' permission."
+            )
+        return scope
+
+    def _open_rw_for_write(required_permission: str):
+        scope = _require_any_permission(required_permission)
+        conn = connect_rw(get_cfg().db_path)
+        if scope.token_id is not None:
+            fresh = recheck_mcp_token_write_permission(conn, scope.token_id, required_permission)
+            if fresh is None:
+                conn.close()
+                raise PermissionError(
+                    "This MCP token is no longer active, has been paused, or lacks the "
+                    f"'{required_permission}' permission."
+                )
+            scope = TokenScope(
+                allowed_pan_ids=fresh.allowed_pan_ids,
+                token_id=fresh.token_id,
+                label=fresh.label,
+                permissions=frozenset(fresh.permissions),
+                auto_apply_cas=fresh.auto_apply_cas,
+            )
+        return conn, scope
+
+    reads = create_ext_read_service(get_cfg, _effective_scope, pan_id_only=False)
+    for read_fn in (
+        reads.list_pans,
+        reads.get_overview,
+        reads.get_data_health,
+        reads.get_holdings,
+        reads.get_unmatched_sales,
+        reads.get_lots,
+        reads.list_events,
+        reads.get_reconcile_status,
+        reads.get_job_status,
+        reads.get_corporate_action_feed,
+        reads.get_realized_gains,
+        reads.get_tax_harvesting,
+        reads.get_look_through,
+        reads.get_income_summary,
+    ):
+        _tool(read_fn)
 
     @_tool
     def get_statement_schema() -> dict[str, Any]:
@@ -2803,11 +2923,15 @@ class BearerTokenMcpMiddleware:
             await original_send(message)
 
         send = send_with_source
-        headers = {k.lower(): v for k, v in scope.get("headers", [])}
-        auth_hdr = headers.get(b"authorization", b"").decode("latin1")
-        token = ""
-        if auth_hdr.lower().startswith("bearer "):
-            token = auth_hdr[7:].strip()
+        token, auth_state = extract_bearer_token(scope)
+        if auth_state == "duplicate":
+            await self._send_json(
+                send,
+                401,
+                {"error": "Duplicate Authorization headers are not permitted."},
+                extra_headers=[(b"www-authenticate", b"Bearer")],
+            )
+            return
 
         token_check: McpTokenCheck | None = None
         conn_ro = connect_ro(cfg.db_path)
@@ -2863,6 +2987,7 @@ class BearerTokenMcpMiddleware:
                 token_id=token_check.token_id,
                 label=token_check.label,
                 permissions=frozenset(token_check.permissions),
+                auto_apply_cas=token_check.auto_apply_cas,
             )
         )
         try:

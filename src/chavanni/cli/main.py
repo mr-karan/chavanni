@@ -224,8 +224,8 @@ def main(argv: list[str] | None = None) -> None:
     p_tok_exp.add_argument(
         "--expires-in-days",
         type=int,
-        default=90,
-        help=f"Days until the token stops working, 1 to {MCP_TOKEN_MAX_DAYS} (default 90)",
+        default=365,
+        help=f"Days until the token stops working, 1 to {MCP_TOKEN_MAX_DAYS} (default 365)",
     )
     p_tok_exp.add_argument(
         "--no-expiry", action="store_true", help="Create a token that never expires"

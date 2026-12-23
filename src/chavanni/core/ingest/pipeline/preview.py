@@ -1276,6 +1276,7 @@ def preview_statement(
             f"{', '.join(names)} (manage in Settings → System & Backups)."
         )
 
+    info_notes: list[str] = []
     settled_depository, depository_groups, diff_events = _preview_depository_groups(
         conn,
         parsed=parsed,
@@ -1287,6 +1288,7 @@ def preview_statement(
         diff_events=diff_events,
         snapshots=filtered_snapshots,
         warnings=warnings,
+        info_notes=info_notes,
         incoming_rows=incoming_rows,
         effective_pan_by_key=effective_pan_by_key,
         assumed_pan=assumed_pan,
@@ -1337,6 +1339,9 @@ def preview_statement(
         diff_events=safe_diff_events,
         snapshots=filtered_snapshots,
         warnings=[redact_text(w) for w in warnings],
+        info_notes=[redact_text(n) for n in info_notes],
+        password_protected=bool(parsed.password_protected),
+        existing_account_ids=dict(existing_acc_ids),
         settled_depository=safe_settled,
         depository_groups=safe_groups,
         account_overrides=dict(overrides),
@@ -1467,6 +1472,7 @@ def _preview_depository_groups(
     account_overrides: Mapping[str, int] | None = None,
     confirmations: Mapping[str, str] | None = None,
     account_pins: Mapping[str, int] | None = None,
+    info_notes: list[str] | None = None,
 ) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview], list[DiffEvent]]:
     """Run the real import transaction (add, then skip) inside savepoints and roll back."""
     if not ask_depository and not any(_is_depository_event(r.event) for r in incoming_rows):
@@ -1935,7 +1941,20 @@ def _preview_depository_groups(
                 warnings.extend(f"If added: {line}" for line in _opening_warning_lines(add_lines))
                 warnings.extend(f"If skipped: {line}" for line in _opening_warning_lines(skip_lines))
             else:
-                warnings.extend(_opening_warning_lines(add_lines))
+                op_lines = _opening_warning_lines(add_lines)
+                warnings.extend(op_lines)
+                if info_notes is not None and op_lines and all(
+                    line.endswith("Already counted.") for line in op_lines
+                ):
+                    info_notes.extend(op_lines)
+                    # When 100% of opening balances are already counted in the ledger (zero
+                    # unexplained opening units added), the generic period-opening parser note is
+                    # purely informational rather than a blocking uncertainty.
+                    for w in warnings:
+                        if w.startswith(
+                            "One or more schemes have an Opening Unit Balance from before the statement start date;"
+                        ):
+                            info_notes.append(w)
             affected: list[tuple[str, Decimal, Decimal, str | None]] = []
             for k in sorted(keys, key=lambda x: (x[0] or "", x[1])):
                 d_add = add_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
@@ -1954,9 +1973,12 @@ def _preview_depository_groups(
                 for name, d_add, d_skip, kind in affected:
                     if d_add == d_skip:
                         if d_add == ZERO_DEC:
-                            warnings.append(f"Holdings unchanged for {name}.")
+                            note = f"Holdings unchanged for {name}."
                         else:
-                            warnings.append(f"Holdings for {name}: {_delta_words(d_add, kind)}.")
+                            note = f"Holdings for {name}: {_delta_words(d_add, kind)}."
+                        warnings.append(note)
+                        if info_notes is not None:
+                            info_notes.append(note)
                     else:
                         warnings.append(
                             f"Holdings for {name}: if added, {_delta_words(d_add, kind)}; "
@@ -1977,9 +1999,10 @@ def _preview_depository_groups(
                     return ", ".join(bits)
 
                 if all(a == s for _, a, s, _k in affected):
-                    warnings.append(
-                        f"Holdings change: {_counts([a for _, a, _s, _k in affected])}."
-                    )
+                    note = f"Holdings change: {_counts([a for _, a, _s, _k in affected])}."
+                    warnings.append(note)
+                    if info_notes is not None:
+                        info_notes.append(note)
                 else:
                     warnings.append(
                         "Holdings change: if added, "
@@ -2083,8 +2106,65 @@ def preview_import_with_auto_unlock(
                     account_pins=account_pins,
                     fd_instrument_pins=fd_instrument_pins,
                 )
-                prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
+                prev_unlocked.unlocked_by_saved_secret = True
+                unlock_note = f"Unlocked using saved secret '{sname}'."
+                prev_unlocked.warnings.append(unlock_note)
+                prev_unlocked.info_notes.append(unlock_note)
                 return prev_unlocked
+            except PasswordRequiredError:
+                continue
+        raise first_exc
+
+
+def parse_import_with_auto_unlock(
+    conn: sqlite3.Connection,
+    config: Config,
+    raw_bytes: bytes,
+    filename: str,
+    *,
+    password: str | None = None,
+    source_kind: str | None = None,
+    mapping: Mapping[str, object] | None = None,
+    recipe_id: str | None = None,
+) -> tuple[ParsedStatement, bool, str | None]:
+    """Parse bytes outside `write_tx`, trying saved `cas_password*` secrets on PasswordRequiredError.
+
+    Preserves `detect_and_parse` field-length validation and returns
+    `(parsed, unlocked_by_saved_secret, unlocked_secret_name)`.
+    """
+    try:
+        parsed = detect_and_parse(
+            raw_bytes,
+            filename,
+            password=password,
+            source_kind=source_kind,
+            mapping=mapping,
+            recipe_id=recipe_id,
+            conn=conn,
+        )
+        return parsed, False, None
+    except PasswordRequiredError as first_exc:
+        if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
+            raise
+        secret_names = [n for n in list_secret_names(conn) if n.startswith("cas_password")]
+        for sname in secret_names:
+            try:
+                cand_pw = get_secret(conn, config, sname)
+            except Exception:
+                cand_pw = None
+            if not cand_pw:
+                continue
+            try:
+                parsed = detect_and_parse(
+                    raw_bytes,
+                    filename,
+                    password=cand_pw,
+                    source_kind=source_kind,
+                    mapping=mapping,
+                    recipe_id=recipe_id,
+                    conn=conn,
+                )
+                return parsed, True, sname
             except PasswordRequiredError:
                 continue
         raise first_exc

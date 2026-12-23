@@ -181,8 +181,14 @@ def test_settings_api_creates_limited_expiring_tokens(env) -> None:
     assert listed["full access"]["expires_at"] is None
     assert listed["full access"]["allowed_pans"] is None
 
-    # An unrestricted, non-expiring token is still possible, and bad input is refused.
-    ok = client.post("/api/settings/mcp-tokens", json={"label": "open"}, headers=HDRS)
+    # Omitting expires_in_days defaults to 1 year (365 days); explicit null creates a non-expiring token.
+    default_1y = client.post("/api/settings/mcp-tokens", json={"label": "default-1y"}, headers=HDRS)
+    assert default_1y.status_code == 200 and default_1y.json()["expires_at"] is not None
+    ok = client.post(
+        "/api/settings/mcp-tokens",
+        json={"label": "open", "expires_in_days": None},
+        headers=HDRS,
+    )
     assert ok.status_code == 200 and ok.json()["expires_at"] is None and ok.json()["allowed_pans"] is None
     assert client.post("/api/settings/mcp-tokens", json={"label": "x", "pan_ids": ["pNOPE"]}, headers=HDRS).status_code == 400
     assert client.post("/api/settings/mcp-tokens", json={"label": "x", "pan_ids": []}, headers=HDRS).status_code in (400, 422)
