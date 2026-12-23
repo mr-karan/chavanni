@@ -438,7 +438,7 @@ def _statement_sources(
 
 
 def _feed_stale_limit(job_name: str, limits: Mapping[str, int]) -> int:
-    if job_name == "sync-nav":
+    if job_name in ("sync-nav", "sync-nps-nav"):
         return int(limits["amfi_nav"])
     if job_name == "sync-bhavcopy":
         return int(limits["nse_bhavcopy"])

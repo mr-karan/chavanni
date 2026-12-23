@@ -163,7 +163,7 @@ describe("InboxAlertsTab", () => {
       /Allow local or private network address/i
     )) as HTMLInputElement;
     expect(localBox.checked).toBe(true);
-    expect(screen.getByLabelText(/Reconfirm reusing saved credentials/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Reconfirm saved credentials/i)).toBeTruthy();
 
     const serverInput = screen.getByPlaceholderText("https://ntfy.sh");
     await userEvent.clear(serverInput);

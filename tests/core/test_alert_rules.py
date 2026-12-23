@@ -367,3 +367,57 @@ def test_rule3_statement_prices_do_not_mask_missing_amfi_or_nps_feeds(tmp_path):
         assert all(a["figure_unknown"] is True for a in nav_alerts)
     finally:
         conn.close()
+
+
+def test_failed_sync_nps_nav_keeps_3_day_staleness_limit(tmp_path):
+    """A failed sync-nps-nav run must keep the 3-day amfi_nav staleness limit (not loosen to 5d)."""
+    cfg, conn = _setup_db(tmp_path)
+    try:
+        now = "2026-03-10T00:00:00Z"
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Primary', 1, ?)",
+                (now,),
+            )
+            acc_nps = int(
+                conn.execute(
+                    "INSERT INTO accounts (owner_pan, kind, institution, external_id, status, created_at) VALUES "
+                    "('ABCDE1234F', 'nps', 'NPS', '110012345678', 'active', ?)",
+                    (now,),
+                ).lastrowid
+            )
+            inst_nps = int(
+                conn.execute(
+                    "INSERT INTO instruments (kind, name, isin) VALUES ('nps', 'HDFC NPS E', NULL)",
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO ledger_events (source_kind, dedup_key, event_type, trade_date, account_id, instrument_id, "
+                "quantity, price, amount, fees, detail, created_at) VALUES "
+                "('nps_statement', 'nps1', 'BUY', '2025-01-01', ?, ?, '100', '30', '3000', '0', '{}', ?)",
+                (acc_nps, inst_nps, now),
+            )
+            # 4 days old NPS NAV (past 3-day limit, inside 5-day fallback!)
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, price, source) VALUES (?, '2026-03-06', '35', 'protean_nps_nav')",
+                (inst_nps,),
+            )
+            conn.execute(
+                "INSERT INTO job_runs (job_name, status, started_at, finished_at, error) VALUES "
+                "('sync-nps-nav', 'failed', ?, ?, 'upstream timeout')",
+                (now, now),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('nps_nav_feed_enabled', 'true', ?)",
+                (now,),
+            )
+
+        evaluate_alert_rules(conn, cfg, today=date(2026, 3, 10))
+        nps_alerts = [
+            a for a in list_alerts(conn)["alerts"]
+            if a["rule_id"] == "price_feed_stale" and "NPS" in a["title"]
+        ]
+        assert len(nps_alerts) == 1
+        assert nps_alerts[0]["figure_unknown"] is False
+    finally:
+        conn.close()

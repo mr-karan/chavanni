@@ -559,6 +559,44 @@ def test_cloud_presets_force_local_false_and_bind_credentials_across_presets(tmp
                     "ntfy_token": "tok_₹_nonascii",
                 },
             )
+
+        # Changing custom destination with allow_local_address=True requires explicit reconfirm_credentials=True.
+        save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "custom",
+                "min_severity": "info",
+                "custom_url": "https://127.0.0.1:9001/hook",
+                "allow_local_address": True,
+            },
+        )
+        with pytest.raises(AlertValidationError):
+            save_webhook_config(
+                conn,
+                cfg,
+                {
+                    "enabled": True,
+                    "preset": "custom",
+                    "min_severity": "info",
+                    "custom_url": "https://127.0.0.1:9002/hook",
+                    "allow_local_address": True,
+                },
+            )
+        reconfirmed = save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "custom",
+                "min_severity": "info",
+                "custom_url": "https://127.0.0.1:9002/hook",
+                "allow_local_address": True,
+                "reconfirm_credentials": True,
+            },
+        )
+        assert reconfirmed["allow_local_address"] is True
     finally:
         conn.close()
 

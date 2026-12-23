@@ -1121,17 +1121,23 @@ export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
                   </label>
                 )}
                 {((whPreset === "telegram" && webhook?.has_telegram_bot_token) ||
-                  (whPreset === "ntfy" && (webhook?.has_ntfy_topic || webhook?.has_ntfy_token)) ||
+                  (whPreset === "ntfy" &&
+                    (webhook?.has_ntfy_topic || webhook?.has_ntfy_token || webhook?.allow_local_address)) ||
                   (whPreset === "discord" && webhook?.has_discord_url) ||
                   (whPreset === "slack" && webhook?.has_slack_url) ||
-                  (whPreset === "custom" && webhook?.has_custom_auth_header)) && (
+                  (whPreset === "custom" &&
+                    (webhook?.has_custom_auth_header ||
+                      webhook?.has_custom_url ||
+                      webhook?.allow_local_address))) && (
                   <label className="flex items-center gap-2 cursor-pointer text-[var(--cv-ink-muted)]">
                     <input
                       type="checkbox"
                       checked={whReconfirm}
                       onChange={(e) => setWhReconfirm(e.target.checked)}
                     />
-                    <span>Reconfirm reusing saved credentials if destination changed</span>
+                    <span>
+                      Reconfirm saved credentials or local-address permission if destination changed
+                    </span>
                   </label>
                 )}
               </div>

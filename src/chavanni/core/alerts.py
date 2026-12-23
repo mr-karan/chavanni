@@ -1625,6 +1625,11 @@ def save_webhook_config(
                 else prev_local
             )
             if destination_changed and prev_local and not reconfirm_credentials:
+                if payload.get("allow_local_address") is True:
+                    raise AlertValidationError(
+                        "Changing destination with local-address access enabled requires "
+                        "reconfirm_credentials=true or clearing allow_local_address."
+                    )
                 allow_local = 0
             elif destination_changed and not payload.get("allow_local_address"):
                 allow_local = 0
