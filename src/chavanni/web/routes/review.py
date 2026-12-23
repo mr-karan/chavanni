@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import sqlite3
 from collections.abc import Mapping
@@ -12,9 +13,14 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from chavanni.core.change_sets import ChangeSetValidationError
-from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
+from chavanni.core.ingest.models import (
+    ColumnMappingSuggestedError,
+    IngestionError,
+    PasswordRequiredError,
+)
 from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
 from chavanni.core.ingest.pipeline.common import (
+    group_question_prompt,
     pan_confirmation_required,
     pan_required_message,
 )
@@ -73,8 +79,11 @@ def opaque_account_key(internal_key: str) -> str:
 
 
 def opaque_group_key(internal_key: str) -> str:
-    """Deterministic, restart-stable opaque depository group key (never exposes raw PAN)."""
-    return f"grp_{hashlib.sha256(internal_key.encode('utf-8')).hexdigest()[:16]}"
+    """Keyed-HMAC opaque depository group key (never exposes or allows brute-forcing a raw PAN)."""
+    from chavanni.web.routes.imports import _GROUP_KEY_SECRET
+
+    digest = hmac.new(_GROUP_KEY_SECRET, internal_key.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"grp_{digest[:32]}"
 
 
 def _statement_account_key_maps(
@@ -243,6 +252,17 @@ def api_preview_review_item(
             status_code=400,
             content={"detail": str(exc), "code": "password_required"},
         )
+    except ColumnMappingSuggestedError:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": (
+                    "This CSV/XLSX file needs a column mapping before it can be imported. "
+                    "Upload it once in Inbox → Upload or configure a Broker Recipe in Settings → Extensions."
+                ),
+                "code": "column_mapping_required",
+            },
+        )
     except ReviewConflictError as exc:
         return JSONResponse(
             status_code=409,
@@ -328,7 +348,7 @@ def api_preview_review_item(
                     needs_answer=g.needs_answer,
                     reason=redact_text(g.reason),
                     has_broker_trades=g.has_broker_trades,
-                    question_prompt=g.question_prompt,
+                    question_prompt=group_question_prompt(g) if g.needs_answer else None,
                     suggested_answer=g.suggested_answer,
                 )
                 for g in prev.depository_groups
@@ -405,6 +425,17 @@ def api_approve_review_item(
         return JSONResponse(
             status_code=400,
             content={"detail": str(exc), "code": "password_required"},
+        )
+    except ColumnMappingSuggestedError:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": (
+                    "This CSV/XLSX file needs a column mapping before it can be imported. "
+                    "Upload it once in Inbox → Upload or configure a Broker Recipe in Settings → Extensions."
+                ),
+                "code": "column_mapping_required",
+            },
         )
     except ReviewConflictError as exc:
         return JSONResponse(

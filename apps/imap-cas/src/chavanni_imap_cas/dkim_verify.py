@@ -11,11 +11,16 @@ from dataclasses import dataclass
 
 import dkim
 import dkim.util
+import dns.exception
 import dns.resolver
 
 DnsLookupFn = Callable[..., bytes | None]
 
 _MAILBOX_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+class DkimDnsLookupError(RuntimeError):
+    """Raised on transient DNS resolution failures during DKIM lookup."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +91,54 @@ def sender_matches_allowlist(
     return False, False
 
 
+def _domain_within_base(domain: str, base: str) -> bool:
+    return bool(base) and (domain == base or domain.endswith("." + base))
+
+
+def _allowlist_authorizes_signing_domain(
+    from_address: str,
+    from_domain: str,
+    signing_domain: str,
+    allowed_senders: Sequence[str],
+) -> bool:
+    """True iff at least one allow-list rule matches BOTH `from_*` and `signing_domain`.
+
+    - Exact mailbox (`user@example.com`) or exact domain (`@example.com` / `example.com`):
+      requires exact `signing_domain == from_domain`.
+    - Explicit subdomain rule (`*.base.example` / `@*.base.example`):
+      requires BOTH `from_domain` and `signing_domain` to be `base.example` or a subdomain of
+      `base.example`, AND `from_domain == signing_domain or from_domain.endswith("." + signing_domain)`.
+    """
+    addr = from_address.strip().lower()
+    fdom = from_domain.strip().lower().rstrip(".")
+    sdom = signing_domain.strip().lower().rstrip(".")
+    if not fdom or not sdom:
+        return False
+    for raw_rule in allowed_senders:
+        rule = raw_rule.strip().lower().rstrip(".")
+        if not rule:
+            continue
+        if rule.startswith("@*.") or rule.startswith("*."):
+            base = rule.lstrip("@")[2:]
+            if (
+                _domain_within_base(fdom, base)
+                and _domain_within_base(sdom, base)
+                and (fdom == sdom or fdom.endswith("." + sdom))
+            ):
+                return True
+        elif rule.startswith("@"):
+            base = rule[1:]
+            if base and fdom == base and sdom == fdom:
+                return True
+        elif "@" in rule:
+            if addr == rule and sdom == fdom:
+                return True
+        else:
+            if fdom == rule and sdom == fdom:
+                return True
+    return False
+
+
 def _default_dns_lookup(name: bytes, timeout: float = 5.0) -> bytes | None:
     """Resolve a DKIM TXT record using dnspython with a bounded timeout."""
     qname = name.decode("ascii", errors="ignore").rstrip(".")
@@ -93,6 +146,10 @@ def _default_dns_lookup(name: bytes, timeout: float = 5.0) -> bytes | None:
     resolver.lifetime = timeout
     try:
         answers = resolver.resolve(qname, "TXT")
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return None
+    except (dns.resolver.LifetimeTimeout, dns.resolver.NoNameservers, dns.exception.Timeout, OSError) as exc:
+        raise DkimDnsLookupError("Transient DNS failure during DKIM lookup.") from exc
     except Exception:  # noqa: BLE001
         return None
     for rdata in answers:
@@ -100,14 +157,6 @@ def _default_dns_lookup(name: bytes, timeout: float = 5.0) -> bytes | None:
         if parts:
             return b"".join(parts)
     return None
-
-
-def _domain_aligned(from_domain: str, signing_domain: str, *, allow_subdomain: bool) -> bool:
-    if from_domain == signing_domain:
-        return True
-    if allow_subdomain and from_domain.endswith("." + signing_domain):
-        return True
-    return False
 
 
 def _parse_dkim_signature_tags(raw_sig_value: bytes) -> dict[bytes, bytes] | None:
@@ -134,7 +183,7 @@ def verify_message_dkim(
             reason=err or "invalid_from",
         )
 
-    matched, subdomain_allowed = sender_matches_allowlist(from_addr, from_domain, allowed_senders)
+    matched, _subdomain_allowed = sender_matches_allowlist(from_addr, from_domain, allowed_senders)
     if not matched:
         return DkimVerificationResult(
             passed=False,
@@ -195,17 +244,11 @@ def verify_message_dkim(
             last_reason = "missing_dkim_domain"
             continue
 
-        # Bind `d=` alignment to this exact signature AND ensure signing domain is itself allowed.
-        if not _domain_aligned(from_domain, signing_domain, allow_subdomain=subdomain_allowed):
-            last_reason = "dkim_domain_unaligned"
-            continue
-        d_allowed, _ = sender_matches_allowlist(
-            f"postmaster@{signing_domain}", signing_domain, allowed_senders
-        )
-        if not d_allowed and not (
-            subdomain_allowed and _domain_aligned(from_domain, signing_domain, allow_subdomain=True)
+        # Bind `d=` alignment and allow-list scope directly to THIS signature.
+        if not _allowlist_authorizes_signing_domain(
+            from_addr, from_domain, signing_domain, allowed_senders
         ):
-            last_reason = "dkim_domain_not_allowed"
+            last_reason = "dkim_domain_unaligned"
             continue
 
         # Check `h=` signed header list on THIS signature.
@@ -227,6 +270,9 @@ def verify_message_dkim(
         # Cryptographically verify THIS exact signature index.
         try:
             ok = bool(verifier.verify(idx=idx, dnsfunc=lookup))
+        except DkimDnsLookupError:
+            last_reason = "dkim_dns_error"
+            continue
         except Exception:  # noqa: BLE001
             ok = False
         if ok:

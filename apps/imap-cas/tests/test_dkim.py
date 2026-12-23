@@ -173,3 +173,69 @@ def test_multiple_from_headers_rejected() -> None:
     )
     assert res.passed is False
     assert res.reason == "missing_or_multiple_from_headers"
+
+
+def test_exact_mailbox_rule_passes_and_wildcard_rejects_ancestor_domains() -> None:
+    """Regressions for MUST-FIX #5 Bug A (exact mailbox) and Bug B (ancestor signing domains)."""
+    priv, txt = _generate_rsa_pair()
+
+    # Bug A: Exact mailbox allow-list rule ("donotreply@camsonline.com") MUST pass when d=camsonline.com
+    raw_exact = _build_mime_email("donotreply@camsonline.com")
+    signed_exact = _sign_email(raw_exact, priv_pem=priv, domain=b"camsonline.com")
+    res_exact = verify_message_dkim(
+        signed_exact,
+        allowed_senders=("donotreply@camsonline.com",),
+        dnsfunc=lambda name, timeout=5.0: txt if name == b"s1._domainkey.camsonline.com." else None,
+    )
+    assert res_exact.passed is True
+    assert res_exact.signing_domain == "camsonline.com"
+
+    # Bug B: Wildcard rule "*.mail.camsonline.com" MUST reject ancestor d=camsonline.com and d=co.in!
+    raw_sub = _build_mime_email("alerts@sub.mail.camsonline.com")
+    signed_parent = _sign_email(raw_sub, priv_pem=priv, domain=b"camsonline.com")
+    res_parent = verify_message_dkim(
+        signed_parent,
+        allowed_senders=("*.mail.camsonline.com",),
+        dnsfunc=lambda name, timeout=5.0: txt if name == b"s1._domainkey.camsonline.com." else None,
+    )
+    assert res_parent.passed is False
+    assert res_parent.reason == "dkim_domain_unaligned"
+
+    raw_co_in = _build_mime_email("alerts@sub.mail.nsdl.co.in")
+    signed_co_in = _sign_email(raw_co_in, priv_pem=priv, domain=b"co.in")
+    res_co_in = verify_message_dkim(
+        signed_co_in,
+        allowed_senders=("*.mail.nsdl.co.in",),
+        dnsfunc=lambda name, timeout=5.0: txt if name == b"s1._domainkey.co.in." else None,
+    )
+    assert res_co_in.passed is False
+    assert res_co_in.reason == "dkim_domain_unaligned"
+
+    # Signing domain within *.mail.camsonline.com (d=mail.camsonline.com) DOES pass!
+    signed_ok = _sign_email(raw_sub, priv_pem=priv, domain=b"mail.camsonline.com")
+    res_ok = verify_message_dkim(
+        signed_ok,
+        allowed_senders=("*.mail.camsonline.com",),
+        dnsfunc=lambda name, timeout=5.0: txt if name == b"s1._domainkey.mail.camsonline.com." else None,
+    )
+    assert res_ok.passed is True
+    assert res_ok.signing_domain == "mail.camsonline.com"
+
+
+def test_transient_dns_error_surfaces_as_dkim_dns_error() -> None:
+    from chavanni_imap_cas.dkim_verify import DkimDnsLookupError
+
+    priv, _txt = _generate_rsa_pair()
+    raw = _build_mime_email("donotreply@camsonline.com")
+    signed = _sign_email(raw, priv_pem=priv, domain=b"camsonline.com")
+
+    def failing_dns(_name: bytes, timeout: float = 5.0) -> bytes | None:
+        raise DkimDnsLookupError("DNS timeout")
+
+    res = verify_message_dkim(
+        signed,
+        allowed_senders=("@camsonline.com",),
+        dnsfunc=failing_dns,
+    )
+    assert res.passed is False
+    assert res.reason == "dkim_dns_error"

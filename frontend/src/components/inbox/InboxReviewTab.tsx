@@ -387,9 +387,18 @@ export const InboxReviewTab: React.FC<{
 
   const panConfirmations =
     (ownerChoices.pan_confirmations as Record<string, string> | undefined) ?? {};
+  const depositoryAnswers =
+    (ownerChoices.depository_answers as Record<string, string> | undefined) ?? {};
+  const conflictResolutions =
+    (ownerChoices.conflict_resolutions as Record<string, string> | undefined) ?? {};
   const missingPan = Boolean(
     (stmtPrev?.unconfirmed_accounts ?? []).some(
       (u) => !u.is_secondary_joint_copy && u.pan_required && !panConfirmations[u.account_key]
+    )
+  );
+  const missingDepository = Boolean(
+    (stmtPrev?.depository_groups ?? []).some(
+      (g) => g.needs_answer && !depositoryAnswers[g.group_key]
     )
   );
   const canApprove =
@@ -398,7 +407,7 @@ export const InboxReviewTab: React.FC<{
     !loadingDetail &&
     !staleMessage &&
     busyAction === null &&
-    (detail.kind === "statement" ? !missingPan : Boolean(csPrev?.can_apply));
+    (detail.kind === "statement" ? !missingPan && !missingDepository : Boolean(csPrev?.can_apply));
 
   return (
     <div className="space-y-4">
@@ -1493,6 +1502,54 @@ export const InboxReviewTab: React.FC<{
                       </div>
                     )}
 
+                    {(stmtPrev.depository_groups ?? []).some(
+                      (g) => g.needs_answer || Boolean(depositoryAnswers[g.group_key])
+                    ) && (
+                      <div className="p-3 rounded-[2px] border border-[var(--cv-rule)] space-y-2">
+                        <h3 className="text-[12px] font-semibold">
+                          Depository settlement questions
+                        </h3>
+                        {(stmtPrev.depository_groups ?? [])
+                          .filter((g) => g.needs_answer || Boolean(depositoryAnswers[g.group_key]))
+                          .map((g) => (
+                            <div
+                              key={g.group_key}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                            >
+                              <div>
+                                <div className="font-medium">{g.instrument_name}</div>
+                                {g.question_prompt && (
+                                  <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                    {g.question_prompt}
+                                  </div>
+                                )}
+                              </div>
+                              <select
+                                aria-label={`Depository answer for ${g.instrument_name}`}
+                                value={depositoryAnswers[g.group_key] || ""}
+                                onChange={(e) => {
+                                  const nextAns = {
+                                    ...depositoryAnswers,
+                                    [g.group_key]: e.target.value,
+                                  };
+                                  const nextChoices = {
+                                    ...ownerChoices,
+                                    depository_answers: nextAns,
+                                  };
+                                  setOwnerChoices(nextChoices);
+                                  void refreshPreview(nextChoices);
+                                }}
+                                className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+                              >
+                                <option value="">Choose…</option>
+                                <option value="add">Add units ({g.add_units})</option>
+                                <option value="skip">Skip ({g.skip_units})</option>
+                              </select>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
                     <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
                       <table className="cv-ledger-table text-[12px]">
                         <thead>
@@ -1509,7 +1566,32 @@ export const InboxReviewTab: React.FC<{
                         <tbody>
                           {(stmtPrev.diff_events ?? []).slice(0, 100).map((ev) => (
                             <tr key={ev.row_index}>
-                              <td className="capitalize font-semibold">{ev.status}</td>
+                              <td className="capitalize font-semibold">
+                                <div>{ev.status}</div>
+                                {ev.status === "conflict" && (
+                                  <select
+                                    aria-label={`Conflict resolution for row ${ev.row_index}`}
+                                    value={conflictResolutions[String(ev.row_index)] || "skip"}
+                                    onChange={(e) => {
+                                      const nextRes = {
+                                        ...conflictResolutions,
+                                        [String(ev.row_index)]: e.target.value,
+                                      };
+                                      const nextChoices = {
+                                        ...ownerChoices,
+                                        conflict_resolutions: nextRes,
+                                      };
+                                      setOwnerChoices(nextChoices);
+                                      void refreshPreview(nextChoices);
+                                    }}
+                                    className="mt-1 px-1.5 py-0.5 text-[11px] rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+                                  >
+                                    <option value="skip">Skip</option>
+                                    <option value="replace">Replace existing</option>
+                                    <option value="keep_both">Keep both</option>
+                                  </select>
+                                )}
+                              </td>
                               <td className="font-mono-code">{ev.trade_date}</td>
                               <td className="font-mono-code">{ev.event_type}</td>
                               <td>

@@ -1943,8 +1943,8 @@ def _preview_depository_groups(
             else:
                 op_lines = _opening_warning_lines(add_lines)
                 warnings.extend(op_lines)
-                if info_notes is not None and op_lines and all(
-                    line.endswith("Already counted.") for line in op_lines
+                if info_notes is not None and add_lines and all(
+                    kind == "unchanged" for _, _, kind, _ in add_lines
                 ):
                     info_notes.extend(op_lines)
                     # When 100% of opening balances are already counted in the ledger (zero

@@ -444,6 +444,7 @@ def _check_accounts_pan_scope(
 
 _AUTO_APPLY_REASON_TEXT: dict[str, str] = {
     "auto_apply_disabled": "Auto-apply CAS is turned off for this token.",
+    "channel_not_email": "Only DKIM-verified email submissions (channel='email') can auto-apply.",
     "not_core_cas_pdf": "Only CAMS, KFintech, MFCentral, NSDL, and CDSL CAS PDFs can auto-apply.",
     "parse_failed": "The PDF could not be parsed automatically.",
     "password_required": "No saved CAS password in Settings unlocked this PDF.",
@@ -492,8 +493,10 @@ def evaluate_cas_auto_apply(
     if previously_undone:
         reasons.append("previously_undone")
 
-    # Invariant 6: Email DKIM & verified aligned sender domain (when channel == 'email').
-    if channel == "email":
+    # Invariant 6: Email DKIM & verified aligned sender domain (required for auto-apply).
+    if channel != "email":
+        reasons.append("channel_not_email")
+    else:
         if email_dkim_passed is not True:
             reasons.append("email_dkim_failed")
         if not email_from_domain or not email_sender_domain:
@@ -564,6 +567,8 @@ def evaluate_cas_auto_apply(
         if acc.detected_pan:
             all_parsed_pans.add(acc.detected_pan.upper())
         if not all_parsed_pans:
+            reasons.append("pan_unknown_or_out_of_scope")
+        elif db_owner and all_parsed_pans != {db_owner}:
             reasons.append("pan_unknown_or_out_of_scope")
         for p in all_parsed_pans:
             if p not in known_pans:
@@ -640,9 +645,7 @@ def submit_external_file(
     )
     eff_channel = (channel or "").strip().lower()
     if not eff_channel:
-        if has_email_meta:
-            raise ReviewQueueError("channel='email' is required when email metadata is provided.")
-        eff_channel = "direct"
+        raise ReviewQueueError("channel is required and must be 'email' or 'direct'.")
     if eff_channel not in _VALID_SUBMIT_CHANNELS:
         raise ReviewQueueError("channel must be 'email' or 'direct'.")
     if eff_channel == "direct" and has_email_meta:
@@ -703,13 +706,22 @@ def submit_external_file(
         if existing is not None:
             return existing
 
-        # Check if an earlier auto-applied import of this exact file was undone by the owner.
+        # Enforce global retained-file admission cap uniformly BEFORE auto-apply evaluation
+        # so a near-full queue cannot act as a 413-vs-200 oracle for submit-only tokens.
+        total_retained = int(
+            conn.execute("SELECT COALESCE(SUM(raw_size_bytes), 0) FROM review_item_files").fetchone()[0]
+        )
+        if total_retained + len(raw_bytes) > MAX_RETAINED_REVIEW_FILES_BYTES:
+            raise ReviewPayloadTooLargeError(
+                "Inbox file storage limit (250 MiB) reached. Resolve or clear existing review items."
+            )
+
+        # Check if ANY earlier import of this exact file (manual, Inbox-approved, or auto-applied)
+        # was reversed/undone by the owner so repeated scans never silently re-auto-apply it.
         undone_row = conn.execute(
             """
-            SELECT rs.import_file_id
-            FROM review_submissions rs
-            JOIN import_files f ON f.id = rs.import_file_id
-            WHERE rs.content_sha256 = ? AND f.status = 'reversed'
+            SELECT id FROM import_files
+            WHERE sha256 = ? AND status = 'reversed'
             LIMIT 1
             """,
             (file_sha256,),
@@ -717,7 +729,7 @@ def submit_external_file(
         previously_undone = undone_row is not None
 
         auto_apply_attempted = bool(fresh.auto_apply_cas)
-        auto_apply_reason_codes: list[str] = []
+        auto_apply_reason_codes: list[str] = [] if fresh.auto_apply_cas else ["auto_apply_disabled"]
 
         if fresh.auto_apply_cas:
             tx_preview: ImportPreview | None = None
@@ -831,15 +843,7 @@ def submit_external_file(
             else:
                 auto_apply_reason_codes = reason_codes
 
-        # Queue to Inbox -> To review; enforce global retained file budget across ALL rows.
-        total_retained = int(
-            conn.execute("SELECT COALESCE(SUM(raw_size_bytes), 0) FROM review_item_files").fetchone()[0]
-        )
-        if total_retained + len(raw_bytes) > MAX_RETAINED_REVIEW_FILES_BYTES:
-            raise ReviewPayloadTooLargeError(
-                "Inbox file storage limit (250 MiB) reached. Resolve or clear existing review items."
-            )
-
+        # Queue to Inbox -> To review.
         out_of_scope_pan = (
             _check_accounts_pan_scope(conn, parsed.accounts, fresh.allowed_pan_ids)
             if parsed is not None
@@ -2022,6 +2026,11 @@ def _preparse_file_item_outside_tx(
 ) -> tuple[ParsedStatement, bytes, str, bool, str | None] | None:
     """For `storage == 'file'` statement items, parse raw bytes OUTSIDE `write_tx`."""
     row = _get_item_row(conn, item_id)
+    if str(row["state"]) != "pending":
+        raise ReviewConflictError(
+            f"Review item #{item_id} is '{row['state']}' and cannot be previewed or approved.",
+            code="invalid_state",
+        )
     if str(row["kind"]) != "statement":
         return None
     payload = json.loads(row["payload_json"])
@@ -2302,6 +2311,10 @@ def approve_review_item(
                     },
                 )
                 _write_import_file_atomically(config, imp_preview.file_sha256, raw_bytes)
+                conn.execute(
+                    "UPDATE review_submissions SET import_file_id = ? WHERE review_item_id = ?",
+                    (outcome.result.import_file_id, item_id),
+                )
                 seq_row = conn.execute(
                     "SELECT MAX(seq) AS max_seq FROM import_commits WHERE import_file_id = ?",
                     (outcome.result.import_file_id,),

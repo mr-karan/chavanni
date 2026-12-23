@@ -2124,7 +2124,9 @@ def commit_ledger_export(
             conn.execute("DELETE FROM alert_deliveries")
             conn.execute("DELETE FROM alerts")
             conn.execute("DELETE FROM connected_app_runs")
+            conn.execute("DELETE FROM review_submissions")
             conn.execute("DELETE FROM review_item_files")
+            conn.execute("DELETE FROM review_items")
             _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:

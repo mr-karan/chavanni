@@ -348,11 +348,28 @@ def _scrub_ca_summary_dict(data: dict[str, Any]) -> dict[str, Any]:
 def _scrub_restricted_job_row(
     job_name: str, summary_raw: Any, error_raw: Any, status_raw: Any = None
 ) -> tuple[Any, Any, Any]:
-    """Ensure PAN-limited tokens never see another PAN's conditional BSE counts, status, or errors."""
+    """Ensure PAN-limited tokens never see household-only summaries, paths, or another PAN's errors."""
     if job_name == "propose-corporate-actions":
         return json.dumps({"scoped": True}), None, "ok" if status_raw == "failed" else status_raw
     if job_name not in ("sync-corporate-actions", "sync-all"):
-        return summary_raw, error_raw, status_raw
+        # Household-only jobs (backup paths, alert counts, etc.) must not leak details to PAN-limited tokens.
+        if job_name in ("backup", "evaluate-alerts", "deliver-alerts"):
+            return (
+                json.dumps({"scoped": True}),
+                "Job failed." if error_raw else None,
+                status_raw,
+            )
+        safe_summary = (
+            redact_text_keep_example(summary_raw)
+            if isinstance(summary_raw, str)
+            else summary_raw
+        )
+        safe_error = (
+            redact_text_keep_example(error_raw)[:240]
+            if isinstance(error_raw, str)
+            else error_raw
+        )
+        return safe_summary, safe_error, status_raw
 
     parsed: dict[str, Any] | None = None
     if isinstance(summary_raw, str) and summary_raw.strip():

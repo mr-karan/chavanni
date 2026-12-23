@@ -77,11 +77,14 @@ def _require_real_write_context(request: Request) -> None:
             detail="Connected app writes are not available in Sample Data mode.",
         )
     data_mode = getattr(request.app.state, "data_mode", None)
-    if data_mode is not None and getattr(data_mode, "current_mode", "real") == "sample":
-        raise HTTPException(
-            status_code=400,
-            detail="Connected app writes are not available while Sample Data mode is active.",
-        )
+    if data_mode is not None:
+        raw_mode = getattr(data_mode, "current_mode", "real")
+        active_mode = raw_mode() if callable(raw_mode) else raw_mode
+        if active_mode == "sample":
+            raise HTTPException(
+                status_code=400,
+                detail="Connected app writes are not available while Sample Data mode is active.",
+            )
 
 
 def _reads(request: Request, scope: TokenScope) -> ExtReadService:
@@ -394,9 +397,14 @@ async def ext_submit_file(
         form = await request.form(
             max_files=_MAX_MULTIPART_FILES,
             max_fields=_MAX_MULTIPART_FIELDS,
-            max_part_size=MAX_REVIEW_FILE_BYTES,
+            max_part_size=MAX_REVIEW_FILE_BYTES + 1,
         )
     except Exception as exc:  # noqa: BLE001
+        if "maximum size" in str(exc).lower() or "too large" in str(exc).lower():
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds the {MAX_REVIEW_FILE_BYTES // (1024 * 1024)} MiB limit.",
+            ) from exc
         raise HTTPException(status_code=400, detail="Invalid multipart form upload.") from exc
 
     try:

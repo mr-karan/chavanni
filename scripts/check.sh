@@ -5,13 +5,16 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "==> Running ruff lint..."
-uv run ruff check src tests
+uv run ruff check src tests apps/imap-cas
 
 echo "==> Scanning tracked files for PANs, home-folder paths and private hostnames..."
 uv run python scripts/check_private_data.py
 
 echo "==> Running pytest..."
 ./scripts/pytest.sh
+
+echo "==> Running apps/imap-cas tests..."
+uv --directory apps/imap-cas run --extra dev pytest -q
 
 echo "==> Checking OpenAPI TypeScript schema drift..."
 TMP_OPENAPI="$(mktemp)"

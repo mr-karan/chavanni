@@ -146,7 +146,7 @@ By default, every file uploaded to `POST /api/ext/submit/file` waits in **Inbox 
 3. All accounts are already known, every transaction row is `new`, zero depository questions, and zero blocking warnings.
 4. Every parsed holder PAN and matched account owner PAN is known and within the token's PAN scope.
 5. The token is active, unpaused, unexpired, has `submit` permission, and `auto_apply_cas` is ON at commit time.
-6. For `channel="email"`, DKIM passed and `email_from_domain` + `email_sender_domain` align and match a verified Indian CAS issuer domain (`camsonline.com`, `kfintech.com`, `mfcentral.com`, `nsdl.co.in`, `nsdl.com`, `cdslindia.com`, `cdslindia.co.in`). Note: DKIM is verified by the email app while Chavanni enforces the other 5 checks server-side.
+6. `channel="email"` (explicit `channel` is required on every upload; `channel="direct"` never auto-applies), DKIM passed, and `email_from_domain` + `email_sender_domain` align and match a verified Indian CAS issuer domain (`camsonline.com`, `kfintech.com`, `mfcentral.com`, `nsdl.co.in`, `nsdl.com`, `cdslindia.com`, `cdslindia.co.in`). Note: DKIM is verified by the email app while Chavanni enforces the other 5 checks server-side.
 
 If any check fails, the file waits safely in **Inbox → To review** with the exact reasons shown to you. Auto-applied imports appear in **Inbox → History** with an **Auto-applied** badge and can be undone normally.
 

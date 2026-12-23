@@ -447,3 +447,383 @@ def test_auto_apply_invariant_fallbacks_zero_oracle_and_inbox_password_unlock(
         assert paused_row["paused_at"] is not None
     finally:
         conn.close()
+
+
+def test_direct_channel_never_auto_applies_and_disabled_token_records_reason(
+    tmp_path: Path,
+) -> None:
+    """Regressions for MUST-FIX #1 (no channel='direct' DKIM bypass) and #10 (auto_apply_disabled)."""
+    env = _setup_known_folio_env(tmp_path)
+    client, conn = env["client"], env["conn"]
+    try:
+        month2_pdf = _build_month_pdf(
+            opening="100.000",
+            closing="150.000",
+            period="01-Feb-2025 To 28-Feb-2025",
+            txns=[
+                SyntheticTxn(
+                    date="10-Feb-2025",
+                    description="Purchase - SIP",
+                    amount="5,000.00",
+                    units="50.000",
+                    nav="100.0000",
+                    balance="150.000",
+                )
+            ],
+            password=CAS_PW,
+        )
+        # 1. channel="direct" on auto_apply_cas=1 token MUST NOT bypass DKIM!
+        r_direct = client.post(
+            "/api/ext/submit/file",
+            headers={"Authorization": f"Bearer {env['tok_auto']}"},
+            data={"channel": "direct"},
+            files={"file": ("direct_cas.pdf", month2_pdf, "application/pdf")},
+        )
+        assert r_direct.status_code == 200
+        # 2. Token with auto_apply_cas=0 MUST record auto_apply_disabled reason!
+        r_disabled = client.post(
+            "/api/ext/submit/file",
+            headers={"Authorization": f"Bearer {env['tok_manual']}"},
+            data={
+                "channel": "email",
+                "email_dkim_passed": "true",
+                "email_from_domain": "mfcentral.com",
+                "email_sender_domain": "mfcentral.com",
+            },
+            files={"file": ("manual_cas.pdf", month2_pdf, "application/pdf")},
+        )
+        assert r_disabled.status_code == 200
+
+        items = {it["title"]: it for it in list_review_items(conn, state="pending")["items"]}
+        assert any("channel='email'" in r for r in items["direct_cas.pdf"]["auto_apply_reasons"])
+        assert any("turned off" in r.lower() for r in items["manual_cas.pdf"]["auto_apply_reasons"])
+    finally:
+        conn.close()
+
+
+def test_six_scheme_monthly_cas_auto_applies_and_manual_undo_blocks_reapply(
+    tmp_path: Path,
+) -> None:
+    """Regressions for MUST-FIX #4 (>5 schemes) and #8 (manual upload reversed blocks auto-apply)."""
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO pans (pan, pan_id, label, is_primary, created_at) "
+                "VALUES (?, 'p_aarav', 'Aarav', 1, '2024-01-01T00:00:00+00:00')",
+                (PAN_A,),
+            )
+        set_secret(conn, cfg, "cas_password_primary", CAS_PW)
+
+        # Build 6 distinct MF schemes so >5 opening balances collapse to "Opening balances: 6 unchanged."
+        isins = [
+            ("INF879O01027", "Parag Parikh Flexi Cap Fund - Direct Plan - Growth"),
+            ("INF179K01BB8", "HDFC Mid-Cap Opportunities Fund - Direct Plan - Growth"),
+            ("INF209K01VA3", "Aditya Birla Sun Life Frontline Equity Fund - Direct - Growth"),
+            ("INF109K01Z48", "ICICI Prudential Bluechip Fund - Direct Plan - Growth"),
+            ("INF200K01UT4", "SBI Bluechip Fund - Direct Plan - Growth"),
+            ("INF846K01EW2", "Axis Bluechip Fund - Direct Plan - Growth"),
+        ]
+        m1_schemes = [
+            SyntheticScheme(
+                amc=f"AMC {idx}",
+                folio=f"10000{idx}/01",
+                header_lines=[f"{name} (Advisor: DIRECT) ISIN: {isin}"],
+                opening="0.000",
+                txns=[
+                    SyntheticTxn(
+                        date="10-Jan-2025",
+                        description="Purchase - SIP",
+                        amount="10,000.00",
+                        units="100.000",
+                        nav="100.0000",
+                        balance="100.000",
+                    )
+                ],
+                closing="100.000",
+                nav_date="31-Jan-2025",
+                nav_value="100.0000",
+                val_date="31-Jan-2025",
+                val_value="10,000.00",
+            )
+            for idx, (isin, name) in enumerate(isins, start=1)
+        ]
+        m1_pdf = build_mfcentral_detailed_pdf(
+            m1_schemes,
+            investor_pan=PAN_A,
+            period_from="01-Jan-2025",
+            period_to="31-Jan-2025",
+            password=CAS_PW,
+        )
+        p1 = preview_import_with_auto_unlock(conn, cfg, m1_pdf, "m1.pdf")
+        commit_import(
+            conn,
+            cfg,
+            p1,
+            m1_pdf,
+            pan_confirmations={u.account_key: PAN_A for u in p1.unconfirmed_accounts},
+        )
+
+        # Month 2 has all 6 schemes with 100.000 opening balance (all unchanged!) + 1 new purchase
+        m2_schemes = [
+            SyntheticScheme(
+                amc=f"AMC {idx}",
+                folio=f"10000{idx}/01",
+                header_lines=[f"{name} (Advisor: DIRECT) ISIN: {isin}"],
+                opening="100.000",
+                txns=[
+                    SyntheticTxn(
+                        date="10-Feb-2025",
+                        description="Purchase - SIP",
+                        amount="5,000.00",
+                        units="50.000",
+                        nav="100.0000",
+                        balance="150.000",
+                    )
+                ],
+                closing="150.000",
+                nav_date="28-Feb-2025",
+                nav_value="100.0000",
+                val_date="28-Feb-2025",
+                val_value="15,000.00",
+            )
+            for idx, (isin, name) in enumerate(isins, start=1)
+        ]
+        m2_pdf = build_mfcentral_detailed_pdf(
+            m2_schemes,
+            investor_pan=PAN_A,
+            period_from="01-Feb-2025",
+            period_to="28-Feb-2025",
+            password=CAS_PW,
+        )
+
+        _, _, tok_auto = create_mcp_token(
+            conn,
+            "Email CAS 6",
+            allowed_pan_ids=["p_aarav"],
+            permissions=("submit",),
+            auto_apply_cas=True,
+        )
+        sess = create_session(conn)
+        app = create_app(cfg)
+        with TestClient(app) as client:
+            r = client.post(
+                "/api/ext/submit/file",
+                headers={"Authorization": f"Bearer {tok_auto}"},
+                data={
+                    "channel": "email",
+                    "email_dkim_passed": "true",
+                    "email_from_domain": "mfcentral.com",
+                    "email_sender_domain": "mfcentral.com",
+                },
+                files={"file": ("six_schemes.pdf", m2_pdf, "application/pdf")},
+            )
+            assert r.status_code == 200
+            assert list_review_items(conn, state="pending")["pending_count"] == 0
+
+            # Now manually upload Month 3, reverse it, and verify email submit does NOT re-auto-apply!
+            m3_pdf = _build_month_pdf(
+                opening="150.000",
+                closing="200.000",
+                period="01-Mar-2025 To 31-Mar-2025",
+                txns=[
+                    SyntheticTxn(
+                        date="10-Mar-2025",
+                        description="Purchase - SIP",
+                        amount="5,000.00",
+                        units="50.000",
+                        nav="100.0000",
+                        balance="200.000",
+                    )
+                ],
+                password=CAS_PW,
+            )
+            m3_schemes = [
+                SyntheticScheme(
+                    amc="AMC 1",
+                    folio="100001/01",
+                    header_lines=[f"{isins[0][1]} (Advisor: DIRECT) ISIN: {isins[0][0]}"],
+                    opening="150.000",
+                    txns=[
+                        SyntheticTxn(
+                            date="10-Mar-2025",
+                            description="Purchase - SIP",
+                            amount="5,000.00",
+                            units="50.000",
+                            nav="100.0000",
+                            balance="200.000",
+                        )
+                    ],
+                    closing="200.000",
+                    nav_date="31-Mar-2025",
+                    nav_value="100.0000",
+                    val_date="31-Mar-2025",
+                    val_value="20,000.00",
+                )
+            ]
+            m3_pdf = build_mfcentral_detailed_pdf(
+                m3_schemes,
+                investor_pan=PAN_A,
+                period_from="01-Mar-2025",
+                period_to="31-Mar-2025",
+                password=CAS_PW,
+            )
+            p3 = preview_import_with_auto_unlock(conn, cfg, m3_pdf, "manual_m3.pdf")
+            res3 = commit_import(conn, cfg, p3, m3_pdf)
+            client.cookies.set(session_cookie_name(cfg), sess.session_id)
+            rev = client.post(
+                f"/api/imports/{res3.import_file_id}/reverse",
+                headers={"Origin": "http://testserver"},
+            )
+            assert rev.status_code == 200
+
+            r_m3 = client.post(
+                "/api/ext/submit/file",
+                headers={"Authorization": f"Bearer {tok_auto}"},
+                data={
+                    "channel": "email",
+                    "email_dkim_passed": "true",
+                    "email_from_domain": "mfcentral.com",
+                    "email_sender_domain": "mfcentral.com",
+                },
+                files={"file": ("m3_from_email.pdf", m3_pdf, "application/pdf")},
+            )
+            assert r_m3.status_code == 200
+            pending = list_review_items(conn, state="pending")
+            assert pending["pending_count"] == 1
+            assert any("undone" in r.lower() for r in pending["items"][0]["auto_apply_reasons"])
+    finally:
+        conn.close()
+
+
+def test_uniform_retained_file_cap_before_auto_apply_and_depository_group_review(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regressions for MUST-FIX #9 (uniform 250 MiB cap before auto-apply) and #3 (depository_groups)."""
+    import chavanni.core.review_queue as rq
+
+    env = _setup_known_folio_env(tmp_path)
+    client, cfg, conn = env["client"], env["cfg"], env["conn"]
+    try:
+        # 1. MUST-FIX #9: Even a valid auto-applicable CAS returns 413 when retained cap is reached!
+        month2_pdf = _build_month_pdf(
+            opening="100.000",
+            closing="150.000",
+            period="01-Feb-2025 To 28-Feb-2025",
+            txns=[
+                SyntheticTxn(
+                    date="10-Feb-2025",
+                    description="Purchase - SIP",
+                    amount="5,000.00",
+                    units="50.000",
+                    nav="100.0000",
+                    balance="150.000",
+                )
+            ],
+            password=CAS_PW,
+        )
+        monkeypatch.setattr(rq, "MAX_RETAINED_REVIEW_FILES_BYTES", 100)
+        r_cap = client.post(
+            "/api/ext/submit/file",
+            headers={"Authorization": f"Bearer {env['tok_auto']}"},
+            data={
+                "channel": "email",
+                "email_dkim_passed": "true",
+                "email_from_domain": "mfcentral.com",
+                "email_sender_domain": "mfcentral.com",
+            },
+            files={"file": ("feb_cas.pdf", month2_pdf, "application/pdf")},
+        )
+        assert r_cap.status_code == 413
+        monkeypatch.undo()
+
+        # 2. MUST-FIX #3: Queued CDSL Easi CSV with depository_groups previews & approves cleanly!
+        # Seed a broker buy for TCS first so the incoming CDSL credit triggers a depository group.
+        broker_csv = (
+            b"symbol,isin,trade_date,exchange,segment,series,trade_type,quantity,price,trade_id,order_id\n"
+            b"TCS,INE467B01029,2024-05-10,NSE,EQ,EQ,buy,10,3500.00,T10,O10\n"
+        )
+        p_br = preview_import_with_auto_unlock(conn, cfg, broker_csv, "zerodha.csv")
+        commit_import(
+            conn,
+            cfg,
+            p_br,
+            broker_csv,
+            pan_confirmations={u.account_key: PAN_A for u in p_br.unconfirmed_accounts},
+        )
+        cdsl_csv = (
+            f'"BO ID","1208160001234567"\n"PAN","{PAN_A}"\n"Period","01-05-2024 to 31-05-2024"\n\n'
+            '"Transaction Date","Settlement ID","ISIN","Security Name","DR/CR","Quantity","Balance","Counter BO ID","Narration"\n'
+            '"15-05-2024","2024090","INE467B01029","TATA CONSULTANCY SERVICES LTD","CR","5.000","5.000","1208160000000000","Off Market Transfer"\n'
+        ).encode()
+        r_cdsl = client.post(
+            "/api/ext/submit/file",
+            headers={"Authorization": f"Bearer {env['tok_manual']}"},
+            data={"channel": "direct"},
+            files={"file": ("cdsl_easi.csv", cdsl_csv, "text/csv")},
+        )
+        assert r_cdsl.status_code == 200
+        item_id = list_review_items(conn, state="pending")["items"][0]["id"]
+
+        client.cookies.set(session_cookie_name(cfg), env["sess"].session_id)
+        hdrs = {"Origin": "http://testserver"}
+        prev_r = client.post(
+            f"/api/review-items/{item_id}/preview",
+            headers=hdrs,
+            json={"owner_choices": {}},
+        )
+        assert prev_r.status_code == 200, prev_r.text
+        prev_data = prev_r.json()
+        sp = prev_data["statement_preview"]
+        pan_confs = {
+            u["account_key"]: PAN_A
+            for u in sp["unconfirmed_accounts"]
+            if u["pan_required"]
+        }
+        prev_r2 = client.post(
+            f"/api/review-items/{item_id}/preview",
+            headers=hdrs,
+            json={"owner_choices": {"pan_confirmations": pan_confs}},
+        )
+        assert prev_r2.status_code == 200, prev_r2.text
+        sp2 = prev_r2.json()["statement_preview"]
+        groups = sp2["depository_groups"]
+        assert len(groups) >= 1
+        # Verify keyed HMAC group_key (32-hex after grp_, never exposes raw PAN)
+        for g in groups:
+            assert g["group_key"].startswith("grp_")
+            assert len(g["group_key"]) == 36
+            assert PAN_A not in g["group_key"]
+            if g["needs_answer"]:
+                assert g["question_prompt"]
+
+        dep_answers = {g["group_key"]: "add" for g in groups if g["needs_answer"]}
+        prev_r3 = client.post(
+            f"/api/review-items/{item_id}/preview",
+            headers=hdrs,
+            json={
+                "owner_choices": {
+                    "pan_confirmations": pan_confs,
+                    "depository_answers": dep_answers,
+                }
+            },
+        )
+        assert prev_r3.status_code == 200, prev_r3.text
+        appr = client.post(
+            f"/api/review-items/{item_id}/approve",
+            headers=hdrs,
+            json={
+                "preview_revision": prev_r3.json()["preview_revision"],
+                "owner_choices": {
+                    "pan_confirmations": pan_confs,
+                    "depository_answers": dep_answers,
+                },
+            },
+        )
+        assert appr.status_code == 200, appr.text
+        assert appr.json()["state"] == "applied"
+    finally:
+        conn.close()

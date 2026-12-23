@@ -408,3 +408,110 @@ def test_data_health_token_expiry_warning_owner_only_and_cache_invalidation(tmp_
         assert not any(it["subject"] == "Pausable Fetcher" for it in dh_after_pause["items"])
     finally:
         conn.close()
+
+
+def test_ext_sample_mode_refuses_all_writes_and_missing_channel_rejected(tmp_path: Path) -> None:
+    """Regression for MUST-FIX #1 (explicit channel required) and #2 (Sample Data mode write guard)."""
+    env = _seed_two_pan_env(tmp_path)
+    cfg, conn = env["cfg"], env["conn"]
+    try:
+      with TestClient(env["app"]) as client:
+        # Missing channel on /api/ext/submit/file -> HTTP 400 (never silently defaults to 'direct')
+        r_no_ch = client.post(
+            "/api/ext/submit/file",
+            headers={"Authorization": f"Bearer {env['tok_submit']}"},
+            files={"file": ("cas.pdf", b"%PDF-1.4\n%test\n", "application/pdf")},
+        )
+        assert r_no_ch.status_code == 400
+        assert "channel" in r_no_ch.json()["detail"].lower()
+
+        # Enter Sample Data mode via the web API
+        client.cookies.set(session_cookie_name(cfg), env["sess"].session_id)
+        enter = client.post("/api/sample-data/enter", headers=ORIGIN)
+        assert enter.status_code == 200, enter.text
+        client.cookies.clear()
+
+        # Every /api/ext/* write endpoint MUST return HTTP 400 while Sample Data mode is active!
+        ai_hdr = {"Authorization": f"Bearer {env['tok_ai']}"}
+        sub_hdr = {"Authorization": f"Bearer {env['tok_submit']}"}
+
+        assert (
+            client.post(
+                "/api/ext/submit/statement",
+                headers=ai_hdr,
+                json={"statement": {}},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/ext/submit/file",
+                headers=sub_hdr,
+                data={"channel": "direct"},
+                files={"file": ("cas.pdf", b"%PDF-1.4\n%test\n", "application/pdf")},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/ext/propose/corporate-action",
+                headers=ai_hdr,
+                json={"operations": []},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/ext/propose/transaction-changes",
+                headers=ai_hdr,
+                json={"changes": []},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/ext/app-runs",
+                headers=sub_hdr,
+                json={"app_name": "test"},
+            ).status_code
+            == 400
+        )
+    finally:
+        conn.close()
+
+
+def test_restricted_token_job_status_scrubs_backup_and_alert_details(tmp_path: Path) -> None:
+    """Regression for MUST-FIX #7: PAN-restricted tokens cannot see household backup paths or alert counts."""
+    env = _seed_two_pan_env(tmp_path)
+    conn = env["conn"]
+    try:
+        with write_tx(conn):
+            conn.execute(
+                """
+                INSERT INTO job_runs (job_name, status, started_at, finished_at, summary, error)
+                VALUES ('backup', 'failed', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:01+00:00',
+                        '{"path": "/mnt/nas/private-household/chavanni.db"}',
+                        'PermissionError: /mnt/nas/private-household/chavanni.db')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO job_runs (job_name, status, started_at, finished_at, summary, error)
+                VALUES ('evaluate-alerts', 'ok', '2026-01-01T00:01:00+00:00', '2026-01-01T00:01:01+00:00',
+                        '{"created": 5, "household_rules": 3}', NULL)
+                """
+            )
+        with TestClient(env["app"]) as client:
+            r_rest = client.get(
+                "/api/ext/jobs",
+                headers={"Authorization": f"Bearer {env['tok_a']}"},
+            )
+            assert r_rest.status_code == 200
+            raw_text = r_rest.text
+            assert "/mnt/nas/private-household" not in raw_text
+            assert "household_rules" not in raw_text
+
+            mcp_jobs = _mcp_call(client, env["tok_a"], "get_job_status")
+            assert json.dumps(mcp_jobs) == json.dumps(r_rest.json())
+    finally:
+        conn.close()

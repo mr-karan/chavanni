@@ -69,6 +69,8 @@ def run_once(
                     allowed_senders=config.allowed_senders,
                     dnsfunc=dnsfunc,
                 )
+                if dkim_res.reason == "dkim_dns_error" and "dkim_dns_error" not in errors:
+                    errors.append("dkim_dns_error")
                 if not dkim_res.passed and not config.submit_on_dkim_failure:
                     skipped_dkim_failed += len(msg.attachments)
                     continue

@@ -507,6 +507,41 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             </a>
           </div>
         </div>
+        {typedGroups.length > 0 && (
+          <section className="space-y-3" aria-label="What to fix first">
+            <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">What to fix first</h2>
+            <div className="space-y-3">
+              {typedGroups.map((group) => (
+                <div key={group.key} className="cv-card overflow-hidden">
+                  <div className="p-4 border-b border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]/60 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[13.5px] font-semibold text-[var(--cv-ink)]">
+                        {group.label}
+                      </h3>
+                      <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[10.5px] font-semibold text-[var(--cv-ink-muted)]">
+                        {group.items.length} item{group.items.length === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed max-w-3xl">
+                      {maskText(group.explanation, privacy)}
+                    </p>
+                  </div>
+                  <ul className="divide-y divide-[var(--cv-rule)]">
+                    {group.items.map((item) => (
+                      <ItemRow
+                        key={item.key}
+                        item={item}
+                        privacy={privacy}
+                        onNavigate={onNavigate}
+                        onChanged={onChanged}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <HealthFacts
           data={data}
           privacy={privacy}
