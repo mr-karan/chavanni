@@ -1203,6 +1203,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/sync-corporate-actions/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Backfill Corporate Actions */
+        post: operations["backfill_corporate_actions_api_jobs_sync_corporate_actions_backfill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/notes/{note_key}/dismiss": {
         parameters: {
             query?: never;
@@ -1280,6 +1297,23 @@ export interface paths {
         };
         /** Get Settings Summary */
         get: operations["get_settings_summary_api_settings_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corporate-action-feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Corporate Action Feed Api */
+        get: operations["get_corporate_action_feed_api_api_corporate_action_feed_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2694,6 +2728,66 @@ export interface components {
             /** Issue Url */
             issue_url: string;
         };
+        /** CorporateActionBackfillRequest */
+        CorporateActionBackfillRequest: {
+            /**
+             * Start Date
+             * @description Start date (YYYY-MM-DD, inclusive).
+             */
+            start_date: string;
+            /**
+             * End Date
+             * @description End date (YYYY-MM-DD, inclusive).
+             */
+            end_date: string;
+        };
+        /** CorporateActionCoverageDto */
+        CorporateActionCoverageDto: {
+            /**
+             * Total Shares Checked
+             * @default 0
+             */
+            total_shares_checked: number;
+            /**
+             * Held Equity Count
+             * @default 0
+             */
+            held_equity_count: number;
+            /**
+             * Nse Official Count
+             * @default 0
+             */
+            nse_official_count: number;
+            /**
+             * Bse Price Only Count
+             * @default 0
+             */
+            bse_price_only_count: number;
+            /**
+             * Uncovered Count
+             * @default 0
+             */
+            uncovered_count: number;
+            /** Checked Through */
+            checked_through?: string | null;
+            /** Nse Membership Date */
+            nse_membership_date?: string | null;
+            /**
+             * Sync Enabled
+             * @default false
+             */
+            sync_enabled: boolean;
+            /**
+             * Proposer Enabled
+             * @default true
+             */
+            proposer_enabled: boolean;
+            /**
+             * Summary Text
+             * @default
+             */
+            summary_text: string;
+        };
         /** CorporateActionDto */
         CorporateActionDto: {
             /** Id */
@@ -2805,6 +2899,58 @@ export interface components {
              * @description Says that a fraction of a share was left out and that its cash is not counted.
              */
             note?: string | null;
+        };
+        /** CorporateActionFeedResponse */
+        CorporateActionFeedResponse: {
+            /** Rows */
+            rows: components["schemas"]["CorporateActionFeedRowDto"][];
+            /** Total Count */
+            total_count: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+            coverage: components["schemas"]["CorporateActionCoverageDto"];
+        };
+        /** CorporateActionFeedRowDto */
+        CorporateActionFeedRowDto: {
+            /** Id */
+            id: number;
+            /** Source */
+            source: string;
+            /** Exchange */
+            exchange: string;
+            /** Trade Date */
+            trade_date: string;
+            /** Ex Date */
+            ex_date: string;
+            /** Record Date */
+            record_date?: string | null;
+            /** Symbol */
+            symbol: string;
+            /** Series */
+            series: string;
+            /** Scrip Code */
+            scrip_code?: string | null;
+            /** Isin */
+            isin?: string | null;
+            /** New Isin */
+            new_isin?: string | null;
+            /** Raw Purpose */
+            raw_purpose: string;
+            /** Event Category */
+            event_category: string;
+            /** Prev Close */
+            prev_close?: string | null;
+            /** Close Price */
+            close_price?: string | null;
+            /** Source File */
+            source_file: string;
+            /** Source Url */
+            source_url: string;
+            /** Fetched At */
+            fetched_at: string;
         };
         /** CorporateActionPreviewAccountDto */
         CorporateActionPreviewAccountDto: {
@@ -4295,6 +4441,11 @@ export interface components {
              * @description First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). The 31-Jan-2018 value is then used only for sales before it.
              */
             fmv_2018_split?: string | null;
+            /**
+             * Reconcile Corporate Action Hint
+             * @description Read-only clean-ratio hint when a statement unit mismatch matches a split, bonus, or consolidation ratio.
+             */
+            reconcile_corporate_action_hint?: string | null;
         };
         /** HoldingDto */
         HoldingDto: {
@@ -6550,6 +6701,8 @@ export interface components {
              * @default false
              */
             transcribed_by_agent: boolean;
+            /** Corporate Action Hint */
+            corporate_action_hint?: string | null;
             quality: components["schemas"]["QualityDto"];
         };
         /** RecoveryKeyCreatedResponse */
@@ -6857,6 +7010,13 @@ export interface components {
             as_of: string;
             /** Can Apply */
             can_apply: boolean;
+            /**
+             * Needs Details
+             * @default false
+             */
+            needs_details: boolean;
+            /** Target Instrument Id */
+            target_instrument_id?: number | null;
             /** Blocking Errors */
             blocking_errors?: string[];
             /** Warnings */
@@ -6990,6 +7150,20 @@ export interface components {
              * @default 0
              */
             option_count: number;
+            /**
+             * Inferred From Prices
+             * @default false
+             */
+            inferred_from_prices: boolean;
+            /**
+             * Needs Details
+             * @default false
+             */
+            needs_details: boolean;
+            /** Proposal Warnings */
+            proposal_warnings?: string[];
+            /** Target Instrument Id */
+            target_instrument_id?: number | null;
             /** Applied Result */
             applied_result?: {
                 [key: string]: unknown;
@@ -7064,6 +7238,20 @@ export interface components {
              * @default 0
              */
             option_count: number;
+            /**
+             * Inferred From Prices
+             * @default false
+             */
+            inferred_from_prices: boolean;
+            /**
+             * Needs Details
+             * @default false
+             */
+            needs_details: boolean;
+            /** Proposal Warnings */
+            proposal_warnings?: string[];
+            /** Target Instrument Id */
+            target_instrument_id?: number | null;
             /** Applied Result */
             applied_result?: {
                 [key: string]: unknown;
@@ -7091,6 +7279,13 @@ export interface components {
             evidence?: components["schemas"]["ReviewEvidenceDto"][];
             /** Producer Label */
             producer_label?: string | null;
+            /**
+             * Inferred From Prices
+             * @default false
+             */
+            inferred_from_prices: boolean;
+            /** Warnings */
+            warnings?: string[];
         };
         /** ReviewOverallImpactDto */
         ReviewOverallImpactDto: {
@@ -7208,6 +7403,13 @@ export interface components {
             submitted_at?: string | null;
             /** Evidence */
             evidence?: components["schemas"]["ReviewEvidenceDto"][];
+            /**
+             * Inferred From Prices
+             * @default false
+             */
+            inferred_from_prices: boolean;
+            /** Warnings */
+            warnings?: string[];
         };
         /** ReviewStatementDiffEventDto */
         ReviewStatementDiffEventDto: {
@@ -7507,6 +7709,7 @@ export interface components {
              */
             raw_statements_size_bytes: number;
             second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
+            corporate_action_coverage?: components["schemas"]["CorporateActionCoverageDto"] | null;
         };
         /**
          * SettledDepositoryRowDto
@@ -10573,6 +10776,41 @@ export interface operations {
             };
         };
     };
+    backfill_corporate_actions_api_jobs_sync_corporate_actions_backfill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorporateActionBackfillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     dismiss_note_api_notes__note_key__dismiss_post: {
         parameters: {
             query?: never;
@@ -10723,6 +10961,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsSummaryResponse"];
+                };
+            };
+        };
+    };
+    get_corporate_action_feed_api_api_corporate_action_feed_get: {
+        parameters: {
+            query?: {
+                isin?: string | null;
+                symbol?: string | null;
+                exchange?: string | null;
+                category?: string | null;
+                from_date?: string | null;
+                to_date?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionFeedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

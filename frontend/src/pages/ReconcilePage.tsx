@@ -268,6 +268,14 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                               Transcribed by an agent
                             </span>
                           )}
+                          {r.corporate_action_hint && (
+                            <div
+                              role="note"
+                              className="mt-1.5 p-1.5 rounded-[2px] border border-[var(--cv-accent)]/40 bg-[var(--cv-accent)]/5 text-[11px] text-[var(--cv-ink)] leading-snug"
+                            >
+                              {r.corporate_action_hint}
+                            </div>
+                          )}
                         </td>
                         <td className="text-[12px] max-w-[220px] break-words">
                           <div>{r.account_label}</div>

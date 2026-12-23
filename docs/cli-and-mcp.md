@@ -18,7 +18,8 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 | `chavanni mcp-token revoke <token_id>` | Permanently revoke a token. |
 | `chavanni pans` | List each PAN's label, opaque `pan_id`, and masked PAN. Read-only. |
 | `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--unmatched-depository add\|skip] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, CDSL Easi file, CSV, `statement-v1` JSON, or Chavanni CSV. `--unmatched-depository` answers all depository questions; `--force-reparse` replaces already imported conflict rows; `--commit` prints the result and runs a foreground price refresh. |
-| `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, or `backup`. |
+| `chavanni run <job>` | Run one job: `sync-nav`, `sync-nps-nav`, `sync-bhavcopy`, `sync-corporate-actions`, `propose-corporate-actions`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, or `backup`. |
+| `chavanni backfill-corporate-actions --from YYYY-MM-DD --to YYYY-MM-DD [--delay 0.25]` | Owner-started historical backfill of NSE PR corporate-action archives (requires corporate-action data sync opt-in; refuses `--sample`). |
 | `chavanni secret set <name>` / `chavanni secret list` | Store a secret from an interactive prompt (AES-256-GCM encrypted) or list secret names. `list` is read-only. |
 | `chavanni auth bootstrap` / `chavanni auth create-session` | Issue a 15-minute single-use passkey bootstrap token or create a local full session ID. |
 | `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema without opening the database. |
@@ -34,7 +35,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 
 ### Read tools (strictly read-only, require `read` permission)
 
-Chavanni exposes 13 strictly read-only tools backed by `connect_ro` (`?mode=ro` + `PRAGMA query_only=ON`):
+Chavanni exposes 14 strictly read-only tools backed by `connect_ro` (`?mode=ro` + `PRAGMA query_only=ON`):
 
 | Tool | Returns |
 | --- | --- |
@@ -51,6 +52,7 @@ Chavanni exposes 13 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_tax_harvesting` | Harvesting candidates and headroom |
 | `get_look_through` | Look-through company exposure and coverage |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |
+| `get_corporate_action_feed` | Stored NSE PR and conditional BSE bhavcopy corporate-action observations, coverage summary, and feed status (PAN-scoped) |
 
 ### Schema & proposal tools (wait in Inbox → To review)
 
@@ -87,3 +89,16 @@ Token management is in **Settings → Connected apps & AI** or via `chavanni mcp
 
 - **Bulk transaction fixes or duplicate cleanup (via `propose_transaction_changes`)**:
   > List my FY 2024-25 equity trades via `list_events`. For every trade missing brokerage fees, match it against my contract note and call `propose_transaction_changes` with `op: "transaction_edit"`, exact `expected` values from `exact_*`, and the updated `fees` so I can review each diff, untick any row I want to skip, and approve or undo the whole batch in Inbox.
+
+### Use your own agent for corporate actions
+
+Chavanni separates **core exchange data ingestion** (`sync-corporate-actions`) from the **built-in proposer** (`builtin:corporate_actions`). You can replace the built-in proposer with your own AI agent at any time:
+
+1. Keep **Corporate-action data (NSE & BSE)** enabled in **Settings → Sync & Backups** so Chavanni keeps downloading daily exchange facts into `corporate_action_feed`.
+2. Turn **Corporate-action proposer** off in **Settings → Extensions**. Waiting items, applied corporate actions, and core exchange data sync are unaffected.
+3. Issue a least-privilege token with only `read` and `propose` permissions (no `submit` needed):
+   ```bash
+   uv run chavanni mcp-token create --label "Corporate Actions Agent" --permission read --permission propose
+   ```
+4. Prompt your agent to inspect the feed and propose exact terms (including demerger cost splits from official circulars such as Jio Financial / ITC Hotels):
+   > Call `get_corporate_action_feed` (with `held_only=true`) and `get_holdings`. For any split, bonus, ISIN change, or demerger affecting my holdings, verify the official exchange circular (including the statutory cost-of-acquisition split percentage for demergers) and call `propose_corporate_action` with the exact operations and evidence URL/quote so I can inspect the before/after impact and approve in Inbox → To review.

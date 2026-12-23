@@ -1522,7 +1522,16 @@ def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
         if _live_clash(conn, resolved, ignoring_id=None):
             raise _clash_error(resolved)
         _validate_draft_units(conn, resolved, None)
-        return _insert(conn, resolved, replaces_id=None, source=MANUAL_SOURCE)
+        action_id = _insert(conn, resolved, replaces_id=None, source=MANUAL_SOURCE)
+        from chavanni.core.review_queue import resolve_pending_notices_for_action
+
+        resolve_pending_notices_for_action(
+            conn,
+            instrument_id=resolved.instrument_id,
+            action_kind=resolved.action_kind,
+            ex_date=resolved.ex_date.isoformat(),
+        )
+        return action_id
 
 
 def _live_row(conn: sqlite3.Connection, action_id: int) -> sqlite3.Row:

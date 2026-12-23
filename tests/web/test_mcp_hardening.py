@@ -42,8 +42,9 @@ TOOL_ARGS: dict[str, dict] = {
     "get_tax_harvesting": {},
     "get_look_through": {},
     "get_income_summary": {},
+    "get_corporate_action_feed": {},
 }
-PAN_TOOLS = [t for t in TOOL_ARGS if t not in ("list_pans", "get_job_status")]
+PAN_TOOLS = [t for t in TOOL_ARGS if t not in ("list_pans", "get_job_status", "get_corporate_action_feed")]
 
 
 @pytest.fixture

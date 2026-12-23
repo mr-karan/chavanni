@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import json
 import logging
+import sqlite3
 import sys
 from collections.abc import Callable, Iterable
 from datetime import date, datetime
@@ -254,6 +255,103 @@ def _family_scope(ledger: Ledger) -> str:
     its figures are the whole family's, so those say they cover only the PANs it was limited to.
     """
     return "Selected PANs" if ledger.memo.get(_RESTRICTED_KEY) else "Family"
+
+
+def _restricted_allowed_pans(conn: sqlite3.Connection) -> set[str] | None:
+    """Return allowed PAN strings for a PAN-limited MCP token, or None when unrestricted."""
+    scope = _TOKEN_SCOPE.get()
+    if scope is None or scope.allowed_pan_ids is None:
+        return None
+    if not scope.allowed_pan_ids:
+        return set()
+    marks = ",".join("?" for _ in scope.allowed_pan_ids)
+    return {
+        str(r["pan"]).upper()
+        for r in conn.execute(
+            f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
+            tuple(scope.allowed_pan_ids),
+        )
+    }
+
+
+def _scrub_restricted_ca_error(error_text: str | None) -> str | None:
+    """Remove conditional BSE / household proposer clauses from corporate-action errors."""
+    if not error_text:
+        return None
+    parts = [p.strip() for p in str(error_text).split(";") if p.strip()]
+    kept = [
+        p
+        for p in parts
+        if "bse" not in p.lower() and "proposer" not in p.lower()
+    ]
+    return "; ".join(kept) if kept else None
+
+
+def _scrub_ca_summary_dict(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    out.pop("bse", None)
+    out.pop("proposer", None)
+    if "error" in out and isinstance(out["error"], str):
+        scrubbed = _scrub_restricted_ca_error(out["error"])
+        if scrubbed is None:
+            out.pop("error", None)
+        else:
+            out["error"] = scrubbed
+    return out
+
+
+def _scrub_restricted_job_row(
+    job_name: str, summary_raw: Any, error_raw: Any
+) -> tuple[Any, Any]:
+    """Ensure PAN-limited tokens never see another PAN's conditional BSE counts or errors."""
+    if job_name == "propose-corporate-actions":
+        return json.dumps({"scoped": True}), None
+    if job_name not in ("sync-corporate-actions", "sync-all"):
+        return summary_raw, error_raw
+    new_summary = summary_raw
+    if isinstance(summary_raw, str) and summary_raw.strip():
+        try:
+            parsed = json.loads(summary_raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            if job_name == "sync-corporate-actions":
+                new_summary = json.dumps(_scrub_ca_summary_dict(parsed))
+            elif job_name == "sync-all" and isinstance(parsed.get("sync_corporate_actions"), dict):
+                copy = dict(parsed)
+                copy["sync_corporate_actions"] = _scrub_ca_summary_dict(
+                    copy["sync_corporate_actions"]
+                )
+                new_summary = json.dumps(copy)
+    new_error = error_raw
+    if job_name == "sync-corporate-actions" and isinstance(error_raw, str):
+        new_error = _scrub_restricted_ca_error(error_raw)
+    return new_summary, new_error
+
+
+def _scrub_restricted_data_health(payload: dict[str, Any]) -> None:
+    """Scrub conditional BSE / proposer errors from Data Health for PAN-limited tokens."""
+    feeds = payload.get("feeds")
+    if isinstance(feeds, list):
+        for f in feeds:
+            if isinstance(f, dict) and f.get("job_name") == "sync-corporate-actions":
+                err = f.get("last_error")
+                if isinstance(err, str):
+                    scrubbed = _scrub_restricted_ca_error(err)
+                    f["last_error"] = scrubbed
+                    if scrubbed is None and f.get("last_run_status") == "failed":
+                        f["last_run_status"] = "ok" if f.get("last_success_at") else None
+    items = payload.get("items")
+    if isinstance(items, list):
+        kept_items = []
+        for it in items:
+            if isinstance(it, dict) and it.get("key") == "feed_error:sync-corporate-actions":
+                scrubbed = _scrub_restricted_ca_error(it.get("detail"))
+                if scrubbed is None:
+                    continue
+                it = {**it, "detail": scrubbed}
+            kept_items.append(it)
+        payload["items"] = kept_items
 
 
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "nps", "fixed_gold"]
@@ -1276,6 +1374,8 @@ def create_mcp_server(
             )
             if eff_pan is None and ledger.memo.get(_RESTRICTED_KEY):
                 payload["scope"] = _family_scope(ledger)
+            if ledger.memo.get(_RESTRICTED_KEY):
+                _scrub_restricted_data_health(payload)
             return payload
         finally:
             conn.close()
@@ -1801,6 +1901,7 @@ def create_mcp_server(
                     for pt in r.breakdown
                 ],
                 "note": r.note,
+                "corporate_action_hint": r.corporate_action_hint,
             }
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]
@@ -1811,13 +1912,122 @@ def create_mcp_server(
         safe_limit = _clamp_limit(limit, maximum=200)
         conn = _open_ro()
         try:
+            restricted = _restricted_allowed_pans(conn) is not None
             rows = conn.execute(
                 "SELECT job_name, status, started_at, finished_at, summary, error FROM job_runs ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
             ).fetchall()
         finally:
             conn.close()
-        return [dict(r) for r in rows]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            if restricted:
+                item["summary"], item["error"] = _scrub_restricted_job_row(
+                    str(item.get("job_name") or ""),
+                    item.get("summary"),
+                    item.get("error"),
+                )
+            out.append(item)
+        return out
+
+    @_tool
+    def get_corporate_action_feed(
+        isin: str | None = None,
+        symbol: str | None = None,
+        exchange: Literal["NSE", "BSE"] | None = None,
+        category: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        held_only: bool = True,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Read stored NSE/BSE corporate-action feed observations and coverage (read-only)."""
+        from chavanni.core.feeds.bse_bhavcopy import held_equity_instruments
+        from chavanni.core.feeds.corporate_actions_coverage import corporate_action_coverage
+        from chavanni.core.jobs import latest_feed_check, latest_feed_run
+
+        safe_limit = _clamp_limit(limit, maximum=500)
+        conn = _open_ro()
+        try:
+            allowed_pans = _restricted_allowed_pans(conn)
+            restricted = allowed_pans is not None
+            held = held_equity_instruments(conn, allowed_pans=allowed_pans)
+            held_isins: set[str] = set()
+            for h in held:
+                held_isins.update(h.group_isins)
+
+            all_rows = conn.execute(
+                """
+                SELECT id, source, exchange, trade_date, ex_date, record_date, symbol, series,
+                       scrip_code, isin, new_isin, raw_purpose, event_category, prev_close,
+                       close_price, source_file, source_url, fetched_at
+                FROM corporate_action_feed
+                ORDER BY ex_date DESC, id DESC
+                """
+            ).fetchall()
+
+            # Apply PAN & held_only visibility restriction BEFORE filtering, counting, and pagination.
+            # Conditional BSE rows exist only because a share is held, so for restricted tokens
+            # they are restricted to that token's own held ISINs even when held_only=False.
+            visible: list[dict[str, Any]] = []
+            norm_isin = isin.strip().upper() if isin else None
+            norm_symbol = symbol.strip().upper() if symbol else None
+            norm_exch = exchange.strip().upper() if exchange else None
+            norm_cat = category.strip().lower() if category else None
+            norm_from = from_date.strip()[:10] if from_date else None
+            norm_to = to_date.strip()[:10] if to_date else None
+
+            for r in all_rows:
+                r_isin = str(r["isin"] or "").upper()
+                r_new_isin = str(r["new_isin"] or "").upper()
+                in_held = (bool(r_isin) and r_isin in held_isins) or (
+                    bool(r_new_isin) and r_new_isin in held_isins
+                )
+                if restricted and str(r["source"]) == "bse_bhavcopy" and not in_held:
+                    continue
+                if held_only and not in_held:
+                    continue
+                if norm_isin and r_isin != norm_isin and r_new_isin != norm_isin:
+                    continue
+                if norm_symbol and str(r["symbol"] or "").upper() != norm_symbol:
+                    continue
+                if norm_exch and str(r["exchange"] or "").upper() != norm_exch:
+                    continue
+                if norm_cat and str(r["event_category"] or "").lower() != norm_cat:
+                    continue
+                r_ex = str(r["ex_date"] or "")
+                if norm_from and r_ex < norm_from:
+                    continue
+                if norm_to and r_ex > norm_to:
+                    continue
+                visible.append(dict(r))
+
+            coverage = corporate_action_coverage(conn, allowed_pans=allowed_pans)
+            run = latest_feed_run(conn, "sync-corporate-actions")
+            check = latest_feed_check(conn, "sync-corporate-actions")
+            err_text = run.error
+            status_text = run.status
+            if restricted and err_text:
+                scrubbed_err = _scrub_restricted_ca_error(err_text)
+                if scrubbed_err is None:
+                    status_text = "ok" if check.last_checked_at else None
+                err_text = scrubbed_err
+            return {
+                "rows": visible[:safe_limit],
+                "total_count": len(visible),
+                "truncated": len(visible) > safe_limit,
+                "coverage": coverage,
+                "feed_status": {
+                    "last_run_at": run.last_run_at,
+                    "status": status_text,
+                    "error": err_text,
+                    "last_success_at": check.last_checked_at,
+                    "data_date": check.data_date.isoformat() if check.data_date else None,
+                },
+            }
+        finally:
+            conn.close()
 
     @_tool
     def get_realized_gains(

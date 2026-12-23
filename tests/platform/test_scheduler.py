@@ -298,7 +298,11 @@ def test_catch_up_skips_paused_jobs_and_runs_never_run_jobs_once(tmp_path: Path)
     loop = _loop(cfg, runner)
     started = loop.tick(_ist(2026, 12, 15, 10, 0))
     assert "backup" not in started
-    assert sorted(started) == sorted(s.job_name for s in SCHEDULED_JOBS if s.job_name != "backup")
+    assert sorted(started) == sorted(
+        s.job_name
+        for s in SCHEDULED_JOBS
+        if s.job_name != "backup" and s.default_enabled == "true"
+    )
     assert loop.tick(_ist(2026, 12, 15, 10, 0, 20)) == []
     assert Counter(runner.calls) == Counter(started)
 

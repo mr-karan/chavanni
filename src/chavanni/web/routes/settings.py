@@ -48,6 +48,7 @@ from chavanni.core.db.full_backup import (
 )
 from chavanni.core.db.restore import RestoreError, restore_database
 from chavanni.core.diagnostics import build_diagnostics_payload, build_diagnostics_text
+from chavanni.core.feeds.corporate_actions_coverage import corporate_action_coverage
 from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.recipes import (
@@ -107,6 +108,9 @@ from chavanni.web.schemas import (
     BrokerRecipeDeleteResponse,
     BrokerRecipeDto,
     BrokerRecipeUpdateRequest,
+    CorporateActionCoverageDto,
+    CorporateActionFeedResponse,
+    CorporateActionFeedRowDto,
     DiagnosticsResponse,
     IgnoredInstrumentDto,
     McpTokenCreatedResponse,
@@ -199,6 +203,70 @@ def get_settings_summary(request: Request, conn: DbDep) -> SettingsSummaryRespon
         raw_statements_count=len(raw_files),
         raw_statements_size_bytes=raw_size,
         second_backup=SecondBackupFolderDto(**second),
+        corporate_action_coverage=CorporateActionCoverageDto(**corporate_action_coverage(conn)),
+    )
+
+
+@router.get(
+    "/api/corporate-action-feed",
+    response_model=CorporateActionFeedResponse,
+    tags=["settings"],
+)
+def get_corporate_action_feed_api(
+    request: Request,
+    conn: DbDep,
+    isin: str | None = Query(default=None),
+    symbol: str | None = Query(default=None),
+    exchange: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> CorporateActionFeedResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    clauses: list[str] = []
+    params: list[object] = []
+    if isin:
+        clauses.append("(upper(isin) = ? OR upper(new_isin) = ?)")
+        u = isin.strip().upper()
+        params.extend([u, u])
+    if symbol:
+        clauses.append("upper(symbol) = ?")
+        params.append(symbol.strip().upper())
+    if exchange:
+        clauses.append("upper(exchange) = ?")
+        params.append(exchange.strip().upper())
+    if category:
+        clauses.append("event_category = ?")
+        params.append(category.strip().lower())
+    if from_date:
+        clauses.append("ex_date >= ?")
+        params.append(from_date.strip()[:10])
+    if to_date:
+        clauses.append("ex_date <= ?")
+        params.append(to_date.strip()[:10])
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    total = int(
+        conn.execute(f"SELECT count(*) FROM corporate_action_feed {where_sql}", params).fetchone()[0]
+    )
+    rows = conn.execute(
+        f"""
+        SELECT id, source, exchange, trade_date, ex_date, record_date, symbol, series,
+               scrip_code, isin, new_isin, raw_purpose, event_category, prev_close,
+               close_price, source_file, source_url, fetched_at
+        FROM corporate_action_feed
+        {where_sql}
+        ORDER BY ex_date DESC, id DESC
+        LIMIT ?
+        """,
+        (*params, limit),
+    ).fetchall()
+    return CorporateActionFeedResponse(
+        rows=[CorporateActionFeedRowDto(**dict(r)) for r in rows],
+        total_count=total,
+        truncated=total > len(rows),
+        coverage=CorporateActionCoverageDto(**corporate_action_coverage(conn)),
     )
 
 

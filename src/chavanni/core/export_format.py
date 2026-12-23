@@ -312,6 +312,16 @@ LEFT_OUT_TABLES: dict[str, str] = {
         "Operational producer submission receipts and retry keys; SQLite and encrypted full "
         "backups include them, not the plain ledger export."
     ),
+    "corporate_action_feed": (
+        "Exchange corporate-action feed observations (NSE PR and BSE bhavcopy); rebuilt from "
+        "exchange syncs and not part of the user's ledger."
+    ),
+    "bse_scrip_registry": (
+        "Operational BSE scrip-code to ISIN mapping cache; rebuilt from BSE bhavcopy syncs."
+    ),
+    "nse_bhavcopy_isins": (
+        "Latest NSE bhavcopy ISIN membership cache for BSE-only detection; rebuilt from NSE syncs."
+    ),
 }
 
 # Cell values in CSV exports that a spreadsheet could run as a formula are prefixed with one

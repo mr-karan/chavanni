@@ -159,7 +159,11 @@ def test_startup_sync_runs_due_enabled_jobs_once_and_respects_sample(
     started = start_startup_sync(
         cfg, runner=runner, spawn=lambda _name, fn: fn()
     )
-    expected = sorted(spec.job_name for spec in SCHEDULED_JOBS if spec.job_name != "backup")
+    expected = sorted(
+        spec.job_name
+        for spec in SCHEDULED_JOBS
+        if spec.job_name != "backup" and spec.default_enabled == "true"
+    )
     assert sorted(started) == expected
     assert sorted(calls) == expected
 

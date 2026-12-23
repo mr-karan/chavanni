@@ -910,6 +910,14 @@ def get_holding_detail(
         bonus_notes = statement_bonus_difference_notes(
             ledger, rep, pan=pan or None
         )
+        reconcile_ca_hint = next(
+            (
+                r.corporate_action_hint
+                for r in rec_rows
+                if r.instrument_id == instrument_id and r.corporate_action_hint
+            ),
+            None,
+        )
 
         return HoldingDetailResponse(
             holding=_holding_dto(
@@ -934,6 +942,7 @@ def get_holding_detail(
             fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
             fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
             fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
+            reconcile_corporate_action_hint=reconcile_ca_hint,
         )
 
     return ledger_cache.derived(ledger, key, build, key_check=key_check)

@@ -1,6 +1,7 @@
 import { Clock, Play, RotateCcw } from "lucide-react";
-import React from "react";
+import React, { useState } from "react";
 import type { components } from "../../api/schema";
+import { apiJson } from "../../lib/api";
 import { ToggleSwitch } from "../common/ToggleSwitch";
 import { BrokerRecipesCard } from "./BrokerRecipesCard";
 import { DatabaseBackupCard } from "./DatabaseBackupCard";
@@ -62,7 +63,13 @@ export const SettingsSystemTab: React.FC<{
   onRestored,
   setErrMsg,
   setStatusMsg,
-}) => (
+}) => {
+  const [backfillStart, setBackfillStart] = useState("");
+  const [backfillEnd, setBackfillEnd] = useState("");
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const caSyncEnabled =
+    (summary?.preferences?.sched_sync_corporate_actions_enabled ?? "false") === "true";
+  return (
         <div className="space-y-4">
           <div className="cv-card p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -273,6 +280,90 @@ export const SettingsSystemTab: React.FC<{
                   })}
                 </tbody>
               </table>
+            </div>
+            <div className="border-t border-[var(--cv-rule)] pt-3 space-y-2.5">
+              <div className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+                <strong>Corporate-action data (NSE &amp; BSE)</strong> is off by default because
+                exchange website terms restrict automated scraping without owner consent. Turn it
+                on above to download daily NSE PR archives; BSE bhavcopy is fetched only when you
+                hold a BSE-only share.
+              </div>
+              <form
+                className="flex flex-wrap items-end gap-2.5"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!backfillStart || !backfillEnd) return;
+                  setBackfillBusy(true);
+                  setErrMsg(null);
+                  setStatusMsg(null);
+                  try {
+                    const res = await apiJson<{ summary?: { days_fetched?: number; rows_upserted?: number } }>(
+                      "/api/jobs/sync-corporate-actions/backfill",
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          start_date: backfillStart,
+                          end_date: backfillEnd,
+                        }),
+                      }
+                    );
+                    const days = res.summary?.days_fetched ?? 0;
+                    const rows = res.summary?.rows_upserted ?? 0;
+                    setStatusMsg(
+                      `Backfilled corporate-action history (${days} trading days fetched, ${rows} rows stored).`
+                    );
+                  } catch (err) {
+                    setErrMsg(
+                      err instanceof Error ? err.message : "Corporate-action backfill failed"
+                    );
+                  } finally {
+                    setBackfillBusy(false);
+                  }
+                }}
+              >
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ca-backfill-start"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]"
+                  >
+                    Backfill from
+                  </label>
+                  <input
+                    id="ca-backfill-start"
+                    type="date"
+                    value={backfillStart}
+                    onChange={(e) => setBackfillStart(e.target.value)}
+                    disabled={sampleMode || !caSyncEnabled || backfillBusy}
+                    className="px-2 py-1 text-[12px] rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ca-backfill-end"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]"
+                  >
+                    Backfill to
+                  </label>
+                  <input
+                    id="ca-backfill-end"
+                    type="date"
+                    value={backfillEnd}
+                    onChange={(e) => setBackfillEnd(e.target.value)}
+                    disabled={sampleMode || !caSyncEnabled || backfillBusy}
+                    className="px-2 py-1 text-[12px] rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={
+                    sampleMode || !caSyncEnabled || backfillBusy || !backfillStart || !backfillEnd
+                  }
+                  className="px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+                >
+                  {backfillBusy ? "Backfilling…" : "Backfill history"}
+                </button>
+              </form>
             </div>
           </div>
 
@@ -495,3 +586,4 @@ export const SettingsSystemTab: React.FC<{
           </div>
         </div>
   );
+};

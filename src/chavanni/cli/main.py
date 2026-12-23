@@ -15,7 +15,7 @@ import sqlite3
 import sys
 import warnings
 from contextlib import ExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -58,7 +58,7 @@ from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import CommitBlockedError, IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.ingest.pipeline.common import commit_blockers
-from chavanni.core.jobs import JOBS, run_job
+from chavanni.core.jobs import JOBS, run_corporate_actions_backfill_job, run_job
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example, uvicorn_log_config
 from chavanni.core.permissions import harden_permissions, restrict_process_umask
 from chavanni.core.scheduler import run_scheduler_loop
@@ -249,6 +249,19 @@ def main(argv: list[str] | None = None) -> None:
 
     p_run = sub.add_parser("run", help="Execute a background sync or backup job")
     p_run.add_argument("job", choices=sorted(JOBS.keys()))
+
+    p_bf = sub.add_parser(
+        "backfill-corporate-actions",
+        help="Backfill historical NSE PR corporate-action archives for a date range",
+    )
+    p_bf.add_argument("--from", dest="from_date", required=True, help="Start date (YYYY-MM-DD)")
+    p_bf.add_argument("--to", dest="to_date", required=True, help="End date (YYYY-MM-DD)")
+    p_bf.add_argument(
+        "--delay",
+        type=float,
+        default=0.25,
+        help="Seconds to pause between archive downloads (default: 0.25)",
+    )
 
     p_sched = sub.add_parser("scheduler", help="Run DB-backed IST cron scheduler loop for sync & backup jobs")
     p_sched.add_argument("--poll-seconds", type=_poll_seconds, default=20.0)
@@ -1223,6 +1236,31 @@ def _run_command(
             RuntimeError,
             DataModeError,
             BackupError,
+            httpx.HTTPError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+        ) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
+        return
+
+    if args.command == "backfill-corporate-actions":
+        _prepare_nonservice_database(cfg, state=db_state)
+        try:
+            start_d = date.fromisoformat(args.from_date.strip())
+            end_d = date.fromisoformat(args.to_date.strip())
+            res = run_corporate_actions_backfill_job(
+                cfg,
+                start_d,
+                end_d,
+                delay_seconds=max(0.0, float(args.delay)),
+                max_span_days=None,
+            )
+        except (
+            RuntimeError,
+            DataModeError,
             httpx.HTTPError,
             ValueError,
             OSError,

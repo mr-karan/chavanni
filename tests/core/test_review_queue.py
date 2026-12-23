@@ -420,7 +420,7 @@ def test_5mib_payload_limit_and_v3_to_v4_migration_classification(tmp_path: Path
     migrate(v3_path, backup=False)
     c4 = connect_rw(v3_path)
     try:
-        assert int(c4.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION == 4
+        assert int(c4.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION
         row = c4.execute("SELECT permissions, paused_at FROM mcp_tokens WHERE label = 'Old'").fetchone()
         assert json.loads(row["permissions"]) == ["read"]
         assert row["paused_at"] is None

@@ -53,6 +53,10 @@ _STAMP_SQL: dict[str, str] = {
         WHERE i.isin IN (SELECT isin FROM price_feed_candidates)
         ORDER BY i.rowid
     """,
+    "corporate_action_feed": """
+        SELECT count(*), coalesce(max(id), 0), coalesce(max(fetched_at), '')
+        FROM corporate_action_feed
+    """,
 }
 
 

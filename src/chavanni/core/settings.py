@@ -32,8 +32,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "staleness_broker_days": "35",
     "staleness_nav_days": "3",
     "staleness_bhavcopy_days": "4",
+    "staleness_corporate_actions_days": "4",
     "staleness_chavanni_csv_days": "90",
     "staleness_mf_portfolios_days": "40",
+    "builtin_ca_proposer_enabled": "true",
     IGNORED_INSTRUMENTS_KEY: "[]",
     DISABLED_BROKER_RECIPES_KEY: "[]",
     # When "false", feeds never send a request that names a held fund or ticker (mfapi.in per
@@ -57,6 +59,7 @@ STALENESS_SETTING_CONFIG_KEYS: dict[str, tuple[str, ...]] = {
     "staleness_broker_days": ("zerodha_tradebook", "cdsl_dpc9"),
     "staleness_nav_days": ("amfi_nav",),
     "staleness_bhavcopy_days": ("nse_bhavcopy",),
+    "staleness_corporate_actions_days": ("corporate_actions",),
     "staleness_chavanni_csv_days": ("chavanni_csv",),
     "staleness_mf_portfolios_days": ("mf_portfolios",),
 }

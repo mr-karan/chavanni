@@ -438,13 +438,21 @@ export const InboxReviewTab: React.FC<{
                             {maskPanText(it.title)}
                           </span>
                           <span
-                            className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded-[2px] border font-semibold ${stateBadgeClass(it.state)}`}
+                            className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded-[2px] border font-semibold ${
+                              it.needs_details || it.inferred_from_prices
+                                ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+                                : stateBadgeClass(it.state)
+                            }`}
                           >
-                            {it.kind === "statement"
-                              ? "Statement"
-                              : it.change_set_kind === "transaction"
-                                ? "Transactions"
-                                : "Change set"}
+                            {it.needs_details
+                              ? "Needs details"
+                              : it.inferred_from_prices
+                                ? "Inferred from prices"
+                                : it.kind === "statement"
+                                  ? "Statement"
+                                  : it.change_set_kind === "transaction"
+                                    ? "Transactions"
+                                    : "Change set"}
                           </span>
                         </div>
                         <div className="mt-1 text-[11.5px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -522,6 +530,16 @@ export const InboxReviewTab: React.FC<{
                           Transcribed by an agent
                         </span>
                       )}
+                      {detail.needs_details && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold">
+                          Needs details
+                        </span>
+                      )}
+                      {detail.inferred_from_prices && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold">
+                          Inferred from prices
+                        </span>
+                      )}
                     </div>
                     <p className="text-[12px] text-[var(--cv-ink-muted)]">
                       Submitted by <strong className="text-[var(--cv-ink)]">{detail.producer_label}</strong>{" "}
@@ -549,17 +567,27 @@ export const InboxReviewTab: React.FC<{
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[2px] border border-[var(--cv-loss)]/60 text-[var(--cv-loss)] text-[12px] font-semibold hover:bg-[var(--cv-loss-soft)] disabled:opacity-50"
                         >
                           <X className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{busyAction === "reject" ? "Rejecting…" : "Reject"}</span>
+                          <span>
+                            {busyAction === "reject"
+                              ? "Dismissing…"
+                              : detail.needs_details
+                                ? "Dismiss"
+                                : detail.inferred_from_prices && (detail.options?.length ?? 0) > 1
+                                  ? "Neither / Dismiss"
+                                  : "Reject"}
+                          </span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={!canApprove}
-                          onClick={() => void handleApprove()}
-                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50"
-                        >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{busyAction === "approve" ? "Approving…" : "Approve"}</span>
-                        </button>
+                        {!detail.needs_details && (
+                          <button
+                            type="button"
+                            disabled={!canApprove}
+                            onClick={() => void handleApprove()}
+                            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{busyAction === "approve" ? "Approving…" : "Approve"}</span>
+                          </button>
+                        )}
                       </>
                     )}
                     {detail.state === "applied" && (
@@ -622,6 +650,63 @@ export const InboxReviewTab: React.FC<{
                   </div>
                 )}
 
+                {detail.needs_details && (
+                  <div
+                    role="status"
+                    className="p-3.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12.5px] space-y-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <div className="space-y-1">
+                        <div className="font-semibold">
+                          This corporate action needs full terms before it can be recorded
+                        </div>
+                        {Boolean(detail.options?.[0]?.operations?.[0]?.purpose_text) && (
+                          <div className="font-mono-code text-[12px] bg-[var(--cv-surface)] px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]">
+                            {String(detail.options?.[0]?.operations?.[0]?.purpose_text)}
+                          </div>
+                        )}
+                        <p className="text-[var(--cv-ink-muted)]">
+                          {String(
+                            detail.options?.[0]?.operations?.[0]?.guidance ??
+                              "Open this holding to enter the exact terms from the official circular, or ask an AI agent connected via MCP to propose the full details."
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    {(detail.target_instrument_id ?? csPrev?.target_instrument_id) && (
+                      <div>
+                        <a
+                          href={`/holdings?instrument=${detail.target_instrument_id ?? csPrev?.target_instrument_id}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold hover:bg-[var(--cv-accent-hover)]"
+                        >
+                          <span>Open holding →</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(detail.proposal_warnings?.length ?? 0) > 0 && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12.5px] space-y-1"
+                  >
+                    {(detail.proposal_warnings ?? []).map((w, idx) => (
+                      <div key={idx} className="flex items-start gap-2">
+                        <AlertTriangle
+                          className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>{w}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {loadingDetail && (
                   <div className="text-[13px] text-[var(--cv-ink-muted)] py-4">
                     Computing preview…
@@ -662,7 +747,14 @@ export const InboxReviewTab: React.FC<{
                             className="mt-0.5"
                           />
                           <div className="text-[12.5px]">
-                            <div className="font-semibold">{opt.label}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                              <span>{opt.label}</span>
+                              {opt.inferred_from_prices && (
+                                <span className="px-1.5 py-0.5 text-[10px] rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold">
+                                  Inferred from prices
+                                </span>
+                              )}
+                            </div>
                             {opt.producer_label && (
                               <div className="text-[11px] text-[var(--cv-ink-muted)]">
                                 Proposed by {opt.producer_label}

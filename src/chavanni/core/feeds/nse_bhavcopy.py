@@ -576,4 +576,46 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 _upsert_price(conn, inst_id, r)
                 prices_upserted += 1
             record_candidate(r, inst_id)
+        record_nse_bhavcopy_membership(conn, rows, in_tx=True)
     return prices_upserted
+
+
+def record_nse_bhavcopy_membership(
+    conn: sqlite3.Connection,
+    rows: list[BhavcopyRow],
+    *,
+    in_tx: bool = False,
+) -> bool:
+    """Record the latest successfully parsed NSE bhavcopy ISIN set for exact BSE-only detection.
+
+    Only updates `nse_bhavcopy_isins` when `rows` are at least as recent as the stored trade_date,
+    so historical gap-fills or backfills never overwrite the latest membership snapshot.
+    """
+    if not rows:
+        return False
+    file_date = max(r.trade_date for r in rows).isoformat()
+    cur_row = conn.execute("SELECT MAX(trade_date) AS d FROM nse_bhavcopy_isins").fetchone()
+    if cur_row is not None and cur_row["d"] and str(cur_row["d"]) > file_date:
+        return False
+
+    by_isin: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        if r.isin not in by_isin or r.series == "EQ":
+            by_isin[r.isin] = (r.symbol, r.series)
+
+    def _apply() -> None:
+        conn.execute("DELETE FROM nse_bhavcopy_isins")
+        conn.executemany(
+            """
+            INSERT INTO nse_bhavcopy_isins (isin, symbol, series, trade_date)
+            VALUES (?, ?, ?, ?)
+            """,
+            [(isin, sym, ser, file_date) for isin, (sym, ser) in by_isin.items()],
+        )
+
+    if in_tx:
+        _apply()
+    else:
+        with write_tx(conn):
+            _apply()
+    return True

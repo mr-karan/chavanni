@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any
 from urllib.parse import urlparse
 
@@ -82,7 +83,32 @@ MAX_LABEL_CHARS = 200
 MAX_REASON_CHARS = 500
 
 CORPORATE_ACTION_OP_KINDS = frozenset({"corporate_action"})
+NOTICE_OP_KINDS = frozenset({"corporate_action_notice"})
+INTERNAL_CORPORATE_ACTION_OP_KINDS = frozenset({"corporate_action", "corporate_action_notice"})
 TRANSACTION_OP_KINDS = frozenset({"transaction_edit", "transaction_delete"})
+
+_ALLOWED_NOTICE_KINDS = frozenset(
+    {"DEMERGER", "MERGER", "RIGHTS", "CAPITAL_REDUCTION", "UNPARSEABLE", "OTHER"}
+)
+_ALLOWED_NOTICE_KEYS = frozenset(
+    {
+        "op",
+        "notice_kind",
+        "instrument_id",
+        "isin",
+        "ex_date",
+        "record_date",
+        "purpose_text",
+        "guidance",
+    }
+)
+_CA_KIND_CANONICAL_ORDER: dict[str, int] = {
+    "SPLIT": 0,
+    "BONUS": 1,
+    "DEMERGER": 2,
+    "MERGER": 3,
+    "ISIN_CHANGE": 4,
+}
 
 _MANDATORY_EXPECTED_FIELDS = (
     "event_type",
@@ -182,6 +208,22 @@ class OperationHandler:
 def is_transaction_change_set(ops: Sequence[Mapping[str, Any]]) -> bool:
     """Return True if `ops` contains transaction_edit / transaction_delete operations."""
     return any(str(op.get("op") or "").lower() in TRANSACTION_OP_KINDS for op in ops)
+
+
+def is_notice_change_set(ops: Sequence[Mapping[str, Any]]) -> bool:
+    """Return True if `ops` contains informational `corporate_action_notice` items."""
+    return bool(ops) and all(str(op.get("op") or "").lower() in NOTICE_OP_KINDS for op in ops)
+
+
+def _normalized_ratio_pair(raw_num: Any, raw_den: Any) -> tuple[str, str]:
+    """Reduce positive rational ratios to canonical lowest terms (`10:2` -> `5:1`)."""
+    try:
+        f = Fraction(Decimal(str(raw_num))) / Fraction(Decimal(str(raw_den)))
+        if f > 0:
+            return str(f.numerator), str(f.denominator)
+    except (InvalidOperation, ValueError, ZeroDivisionError):
+        pass
+    return str(raw_num), str(raw_den)
 
 
 def _require_decimal_string(raw: Any, path: str, *, default: str | None = None) -> str | None:
@@ -574,21 +616,115 @@ def _validate_transaction_delete_op(raw: Mapping[str, Any], path: str) -> dict[s
     return out
 
 
+def _validate_corporate_action_notice_op(raw: Mapping[str, Any], path: str) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ChangeSetValidationError(f"{path} must be a JSON object.")
+    unknown = sorted(set(raw.keys()) - _ALLOWED_NOTICE_KEYS)
+    if unknown:
+        raise ChangeSetValidationError(
+            f"{path}: unknown or disallowed field(s) for corporate_action_notice: "
+            f"{', '.join(unknown)}. Informational notices must not carry guessed numbers."
+        )
+    nk_raw = raw.get("notice_kind")
+    if not isinstance(nk_raw, str) or nk_raw.strip().upper() not in _ALLOWED_NOTICE_KINDS:
+        raise ChangeSetValidationError(
+            f"{path}.notice_kind must be one of: {', '.join(sorted(_ALLOWED_NOTICE_KINDS))}."
+        )
+    notice_kind = nk_raw.strip().upper()
+    ex_date = _validate_strict_date_str(raw.get("ex_date"), f"{path}.ex_date")
+    record_date: str | None = None
+    if raw.get("record_date") not in (None, ""):
+        record_date = _validate_strict_date_str(raw.get("record_date"), f"{path}.record_date")
+
+    isin_raw = raw.get("isin")
+    isin: str | None = None
+    if isin_raw is not None and isin_raw != "":
+        if not isinstance(isin_raw, str):
+            raise ChangeSetValidationError(f"{path}.isin must be a string.")
+        cleaned = clean_isin(isin_raw)
+        if not valid_isin_format(cleaned):
+            raise ChangeSetValidationError(f"{path}.isin '{isin_raw}' is not a valid 12-char ISIN.")
+        isin = cleaned
+
+    inst_id_raw = raw.get("instrument_id")
+    inst_id: int | None = None
+    if inst_id_raw is not None:
+        if isinstance(inst_id_raw, bool) or not isinstance(inst_id_raw, int) or inst_id_raw <= 0:
+            raise ChangeSetValidationError(f"{path}.instrument_id must be a positive integer.")
+        inst_id = inst_id_raw
+
+    if isin is None and inst_id is None:
+        raise ChangeSetValidationError(f"{path}: either isin or instrument_id is required.")
+
+    purpose_raw = raw.get("purpose_text")
+    if not isinstance(purpose_raw, str) or not purpose_raw.strip():
+        raise ChangeSetValidationError(f"{path}.purpose_text must be a non-empty string.")
+    purpose_text = " ".join(purpose_raw.split())
+    if len(purpose_text) > MAX_EVIDENCE_QUOTE_CHARS:
+        raise ChangeSetValidationError(
+            f"{path}.purpose_text exceeds {MAX_EVIDENCE_QUOTE_CHARS} characters."
+        )
+
+    guidance_raw = raw.get("guidance")
+    guidance: str | None = None
+    if guidance_raw is not None and guidance_raw != "":
+        if not isinstance(guidance_raw, str):
+            raise ChangeSetValidationError(f"{path}.guidance must be a string.")
+        guidance = guidance_raw.strip()
+        if len(guidance) > MAX_EVIDENCE_QUOTE_CHARS:
+            raise ChangeSetValidationError(
+                f"{path}.guidance exceeds {MAX_EVIDENCE_QUOTE_CHARS} characters."
+            )
+
+    out: dict[str, Any] = {
+        "op": "corporate_action_notice",
+        "notice_kind": notice_kind,
+        "ex_date": ex_date,
+        "purpose_text": purpose_text,
+    }
+    if isin is not None:
+        out["isin"] = isin
+    if inst_id is not None:
+        out["instrument_id"] = inst_id
+    if record_date is not None:
+        out["record_date"] = record_date
+    if guidance is not None:
+        out["guidance"] = guidance
+    return out
+
+
 def _canonicalize_corporate_action_op(op: Mapping[str, Any]) -> dict[str, Any]:
+    kind = str(op.get("action_kind") or "").upper()
+    raw_num = str(op.get("ratio_num", "1"))
+    raw_den = str(op.get("ratio_den", "1"))
+    if kind in ("SPLIT", "BONUS"):
+        raw_num, raw_den = _normalized_ratio_pair(raw_num, raw_den)
     return {
         "op": "corporate_action",
-        "action_kind": str(op.get("action_kind") or "").upper(),
+        "action_kind": kind,
         "isin": op.get("isin"),
         "instrument_id": op.get("instrument_id"),
         "ex_date": op.get("ex_date"),
         "record_date": op.get("record_date"),
         "allotment_date": op.get("allotment_date"),
-        "ratio_num": str(op.get("ratio_num", "1")),
-        "ratio_den": str(op.get("ratio_den", "1")),
+        "ratio_num": raw_num,
+        "ratio_den": raw_den,
         "retained_cost_pct": op.get("retained_cost_pct"),
         "new_instrument_id": op.get("new_instrument_id"),
         "new_isin": op.get("new_isin"),
         "new_name": op.get("new_name"),
+    }
+
+
+def _canonicalize_corporate_action_notice_op(op: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "op": "corporate_action_notice",
+        "notice_kind": str(op.get("notice_kind") or "").upper(),
+        "isin": op.get("isin"),
+        "instrument_id": op.get("instrument_id"),
+        "ex_date": op.get("ex_date"),
+        "record_date": op.get("record_date"),
+        "purpose_text": " ".join(str(op.get("purpose_text") or "").upper().split()),
     }
 
 
@@ -634,6 +770,13 @@ def _describe_corporate_action_op(op: Mapping[str, Any]) -> str:
     return f"{kind} {target} on {ex}"
 
 
+def _describe_corporate_action_notice_op(op: Mapping[str, Any]) -> str:
+    kind = str(op.get("notice_kind") or "OTHER").replace("_", " ").title()
+    target = op.get("isin") or f"instrument #{op.get('instrument_id')}"
+    ex = op.get("ex_date", "")
+    return f"{kind} notice for {target} on {ex} (needs details)"
+
+
 def _describe_transaction_edit_op(op: Mapping[str, Any]) -> str:
     fields = ", ".join(sorted((op.get("changes") or {}).keys()))
     return f"Edit transaction #{op.get('event_id')} ({fields})"
@@ -649,6 +792,12 @@ OPERATION_HANDLERS: dict[str, OperationHandler] = {
         validate=_validate_corporate_action_op,
         canonicalize=_canonicalize_corporate_action_op,
         describe=_describe_corporate_action_op,
+    ),
+    "corporate_action_notice": OperationHandler(
+        kind="corporate_action_notice",
+        validate=_validate_corporate_action_notice_op,
+        canonicalize=_canonicalize_corporate_action_notice_op,
+        describe=_describe_corporate_action_notice_op,
     ),
     "transaction_edit": OperationHandler(
         kind="transaction_edit",
@@ -734,6 +883,17 @@ def validate_change_set_payload(
         allowed_ops=allowed_ops,
         max_ops=max_ops,
     )
+    has_notice = any(str(op.get("op") or "") in NOTICE_OP_KINDS for op in norm_ops)
+    if has_notice:
+        if len(norm_ops) != 1 or not is_notice_change_set(norm_ops):
+            raise ChangeSetValidationError(
+                "Informational corporate_action_notice items must be standalone and cannot be "
+                "mixed with executable operations."
+            )
+        if choices is not None:
+            raise ChangeSetValidationError(
+                "Informational corporate_action_notice items cannot define choices."
+            )
     norm_evidence = validate_evidence(evidence, path="evidence")
     options: list[dict[str, Any]] = []
 
@@ -772,6 +932,10 @@ def validate_change_set_payload(
                 allowed_ops=allowed_ops,
                 max_ops=max_ops,
             )
+            if any(str(op.get("op") or "") in NOTICE_OP_KINDS for op in choice_ops):
+                raise ChangeSetValidationError(
+                    f"{cpath}.operations: corporate_action_notice cannot appear inside choices."
+                )
             choice_ev = validate_evidence(raw_choice.get("evidence"), path=f"{cpath}.evidence")
             options.append(
                 {
@@ -857,16 +1021,30 @@ def canonical_ops_fingerprint(
     canonical: list[dict[str, Any]] = []
     for op in ops:
         entry = OPERATION_HANDLERS[str(op.get("op") or "corporate_action")].canonicalize(op)
-        if conn is not None and entry.get("op") == "corporate_action":
+        if conn is not None and entry.get("op") in ("corporate_action", "corporate_action_notice"):
             entry["instrument"] = _canonical_instrument_token(conn, entry)
             entry.pop("isin", None)
             entry.pop("instrument_id", None)
-            target_tok = _canonical_target_token(conn, entry)
-            if target_tok is not None:
-                entry["target_instrument"] = target_tok
-                entry.pop("new_isin", None)
-                entry.pop("new_instrument_id", None)
+            if entry.get("op") == "corporate_action":
+                target_tok = _canonical_target_token(conn, entry)
+                if target_tok is not None:
+                    entry["target_instrument"] = target_tok
+                    entry.pop("new_isin", None)
+                    entry.pop("new_instrument_id", None)
         canonical.append(entry)
+    # Standardize same-day corporate-action operation order (`SPLIT -> BONUS -> ... -> ISIN_CHANGE`)
+    # so `[BONUS, SPLIT]` and `[SPLIT, BONUS]` for the same instrument and ex_date share one fingerprint.
+    if (
+        len(canonical) > 1
+        and all(e.get("op") == "corporate_action" for e in canonical)
+        and len({(e.get("instrument") or e.get("isin") or e.get("instrument_id"), e.get("ex_date")) for e in canonical}) == 1
+    ):
+        canonical.sort(
+            key=lambda e: (
+                _CA_KIND_CANONICAL_ORDER.get(str(e.get("action_kind") or ""), 99),
+                json.dumps(e, sort_keys=True, separators=(",", ":")),
+            )
+        )
     raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -898,7 +1076,15 @@ def _canonical_instrument_token(conn: sqlite3.Connection, op: Mapping[str, Any])
 
 
 def change_set_dedup_key(conn: sqlite3.Connection, ops: Sequence[Mapping[str, Any]]) -> str:
-    """Compute an accurate dedup key for a corporate-action change set."""
+    """Compute an accurate dedup key for a corporate-action change set or informational notice."""
+    if len(ops) == 1 and str(ops[0].get("op") or "") == "corporate_action_notice":
+        op = ops[0]
+        inst_tok = _canonical_instrument_token(conn, op)
+        nkind = str(op.get("notice_kind") or "OTHER").upper()
+        ex_date = str(op.get("ex_date") or "")
+        purpose_norm = " ".join(str(op.get("purpose_text") or "").upper().split())
+        phash = hashlib.sha256(purpose_norm.encode("utf-8")).hexdigest()[:8]
+        return f"ca-notice:{inst_tok}:{nkind}:{ex_date}:{phash}"
     if len(ops) == 1:
         op = ops[0]
         inst_tok = _canonical_instrument_token(conn, op)
@@ -958,10 +1144,16 @@ def all_ops_already_recorded(conn: sqlite3.Connection, ops: Sequence[Mapping[str
         ).fetchall()
         matched = False
         for row in rows:
-            if Decimal(str(row["ratio_num"])) != Decimal(str(op.get("ratio_num", "1"))):
-                continue
-            if Decimal(str(row["ratio_den"])) != Decimal(str(op.get("ratio_den", "1"))):
-                continue
+            if kind in ("SPLIT", "BONUS"):
+                if _normalized_ratio_pair(row["ratio_num"], row["ratio_den"]) != _normalized_ratio_pair(
+                    op.get("ratio_num", "1"), op.get("ratio_den", "1")
+                ):
+                    continue
+            else:
+                if Decimal(str(row["ratio_num"])) != Decimal(str(op.get("ratio_num", "1"))):
+                    continue
+                if Decimal(str(row["ratio_den"])) != Decimal(str(op.get("ratio_den", "1"))):
+                    continue
             row_allot = str(row["allotment_date"] or "") or None
             op_allot = str(op.get("allotment_date") or "") or None
             if row_allot != op_allot:
@@ -1660,6 +1852,81 @@ def preview_change_set(
             as_of=as_of,
         )
 
+    if is_notice_change_set(ops):
+        effective_as_of = as_of or today_ist()
+        op = ops[0]
+        target_inst_id = _resolve_op_instrument_id(conn, op)
+        canon_inst_id = (
+            canonical_instrument_id(conn, target_inst_id) if target_inst_id is not None else None
+        )
+        ledger = load_ledger(conn, as_of=effective_as_of)
+        replay = replay_lots(ledger)
+        account_impacts: list[dict[str, Any]] = []
+        if canon_inst_id is not None:
+            by_acc = _summarize_holdings_by_account(ledger, replay)
+            for (acc_id, inst_id), entry in sorted(by_acc.items()):
+                if inst_id != canon_inst_id or entry["units"] <= ZERO:
+                    continue
+                acc = ledger.accounts.get(acc_id)
+                inst = ledger.instruments.get(inst_id)
+                acc_label = (
+                    format_account_label(acc.institution, acc.external_id, acc.kind)
+                    if acc is not None
+                    else f"Account #{acc_id}"
+                )
+                u_txt = corp_actions.units_text(entry["units"])
+                c_txt = f"{to_paisa(entry['cost']):.2f}"
+                account_impacts.append(
+                    {
+                        "account_id": acc_id,
+                        "account_label": acc_label,
+                        "owner_pan_masked": mask_pan(acc.owner_pan)
+                        if acc is not None and acc.owner_pan
+                        else None,
+                        "instrument_id": inst_id,
+                        "instrument_name": inst.name if inst is not None else f"Instrument #{inst_id}",
+                        "isin": inst.isin if inst is not None else None,
+                        "impact_kind": entry["kind"],
+                        "before_units": u_txt,
+                        "after_units": u_txt,
+                        "delta_units": "0",
+                        "before_cost": c_txt,
+                        "after_cost": c_txt,
+                        "before_value": None,
+                        "after_value": None,
+                        "delta_value": None,
+                    }
+                )
+        return {
+            "as_of": effective_as_of.isoformat(),
+            "can_apply": False,
+            "needs_details": True,
+            "target_instrument_id": canon_inst_id,
+            "blocking_errors": [],
+            "warnings": [],
+            "operations": [
+                {
+                    "index": 0,
+                    "op": "corporate_action_notice",
+                    "action_kind": str(op.get("notice_kind") or "OTHER"),
+                    "description": describe_operation(op),
+                    "status": "needs_details",
+                    "message": str(op.get("guidance") or op.get("purpose_text") or ""),
+                }
+            ],
+            "account_impacts": account_impacts,
+            "gains_impacts": [],
+            "overall_impact": None,
+            "shortfalls": [],
+            "shortfall_message": None,
+            "requires_shortfall_confirmation": False,
+            "shortfalls_signature": "",
+            "selected_count": 0,
+            "excluded_count": 0,
+            "transaction_rows": [],
+            "touched_instrument_ids": [canon_inst_id] if canon_inst_id is not None else [],
+        }
+
     effective_as_of = as_of or today_ist()
     before_ledger = load_ledger(conn, as_of=effective_as_of)
     before_replay = replay_lots(before_ledger)
@@ -1983,6 +2250,10 @@ def apply_change_set(
             frozen_nps_expansions=frozen_nps_expansions,
             review_item_id=review_item_id,
             producer_label=producer_label,
+        )
+    if is_notice_change_set(ops):
+        raise ChangeSetValidationError(
+            "Informational corporate_action_notice items need full details and cannot be applied directly."
         )
     action_ids: list[int] = []
     for op in ops:

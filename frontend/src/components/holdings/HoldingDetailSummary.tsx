@@ -135,6 +135,15 @@ export const HoldingDetailSummary: React.FC<{
             </div>
           )}
 
+          {detail.reconcile_corporate_action_hint && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[2px] border border-[var(--cv-accent)]/40 bg-[var(--cv-accent)]/5 text-[12px] text-[var(--cv-ink)] leading-snug"
+            >
+              {detail.reconcile_corporate_action_hint}
+            </div>
+          )}
+
           {detail.holding.kind === "sgb" && (
             <SgbDetailsPanel
               details={detail.holding.sgb_details}

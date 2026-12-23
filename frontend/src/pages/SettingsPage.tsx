@@ -1,6 +1,7 @@
-import { Database, Lock, Network, Users } from "lucide-react";
+import { Database, Lock, Network, Puzzle, Users } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
+import { SettingsExtensionsTab } from "../components/settings/SettingsExtensionsTab";
 import { SettingsFamilyTab } from "../components/settings/SettingsFamilyTab";
 import { SettingsMcpTab, type McpPreset } from "../components/settings/SettingsMcpTab";
 import { SettingsSecurityTab } from "../components/settings/SettingsSecurityTab";
@@ -33,8 +34,8 @@ export interface SettingsPageProps {
   launchMode?: "start" | "web";
   currentRpId?: string | null;
   /** Open a specific tab when arriving from a Quality fix link. */
-  initialSubTab?: "family" | "system" | "security" | "mcp";
-  onChangeSubTab?: (tab: "family" | "system" | "security" | "mcp") => void;
+  initialSubTab?: "family" | "system" | "extensions" | "security" | "mcp";
+  onChangeSubTab?: (tab: "family" | "system" | "extensions" | "security" | "mcp") => void;
   /** Scroll to and focus one account's link choice when arriving from Quality. */
   initialAccountId?: number | null;
   /** Focus the fund folio selector for this mutual fund when arriving from Quality. */
@@ -137,7 +138,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRestored,
   onRefresh,
 }) => {
-  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">(
+  const [subTab, setSubTab] = useState<"family" | "system" | "extensions" | "security" | "mcp">(
     initialSubTab ?? "family"
   );
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
@@ -337,6 +338,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             [
               ["family", "Family & PANs", Users],
               ["system", "Sync & Backups", Database],
+              ["extensions", "Extensions", Puzzle],
               ["security", "Security & Secrets", Lock],
               ["mcp", "Connected apps & AI", Network],
             ] as const
@@ -424,6 +426,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onRunBackup={onRunBackup}
           onResetNotes={onResetNotes}
           onRestored={onRestored}
+          setErrMsg={setErrMsg}
+          setStatusMsg={setStatusMsg}
+        />
+      )}
+
+      {subTab === "extensions" && (
+        <SettingsExtensionsTab
+          summary={summary}
+          sampleMode={dataMode === "sample"}
+          onUpdatePreferences={onUpdatePreferences}
+          onRunJob={onRunJob}
+          onOpenMcpTab={() => {
+            setSubTab("mcp");
+            onChangeSubTab?.("mcp");
+          }}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
         />

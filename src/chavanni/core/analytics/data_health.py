@@ -107,6 +107,7 @@ SOURCE_LABELS: dict[str, str] = {
 FEED_LABELS: dict[str, str] = {
     "sync-nav": "AMFI NAV",
     "sync-bhavcopy": "NSE Bhavcopy",
+    "sync-corporate-actions": "Corporate actions (NSE & BSE)",
     "sync-benchmark": "Nifty 50 TRI",
 }
 
@@ -441,6 +442,8 @@ def _feed_stale_limit(job_name: str, limits: Mapping[str, int]) -> int:
         return int(limits["amfi_nav"])
     if job_name == "sync-bhavcopy":
         return int(limits["nse_bhavcopy"])
+    if job_name == "sync-corporate-actions":
+        return int(limits.get("corporate_actions", limits.get("nse_bhavcopy", 4)))
     return max(int(limits["amfi_nav"]), 5)
 
 
@@ -451,13 +454,21 @@ def _feed_facts(
     today: date,
     pan_id: str | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    from chavanni.core.settings import get_app_settings
+
+    ca_sync_enabled = (
+        get_app_settings(conn).get("sched_sync_corporate_actions_enabled", "false") == "true"
+    )
     feeds: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     for job_name, label in FEED_LABELS.items():
         data_date = latest_feed_data_date(conn, job_name)
         age = (today - data_date).days if data_date else None
         limit = _feed_stale_limit(job_name, limits)
-        stale = age is None or age > limit
+        if job_name == "sync-corporate-actions" and not ca_sync_enabled and data_date is None:
+            stale = False
+        else:
+            stale = age is None or age > limit
         run = latest_feed_run(conn, job_name)
         success = latest_feed_check(conn, job_name)
         run_error = redact_text(run.error) if run.error else None

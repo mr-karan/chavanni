@@ -71,7 +71,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
 
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
-COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, SCHEMA_VERSION})
+COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
 _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
@@ -2115,6 +2115,9 @@ def commit_ledger_export(
             conn.execute("DELETE FROM nav_2018_01_31")
             conn.execute("DELETE FROM mf_portfolio_holdings")
             conn.execute("DELETE FROM price_feed_candidates")
+            conn.execute("DELETE FROM corporate_action_feed")
+            conn.execute("DELETE FROM bse_scrip_registry")
+            conn.execute("DELETE FROM nse_bhavcopy_isins")
             conn.execute("DELETE FROM scheme_classification")
             conn.execute("DELETE FROM instruments")
             conn.execute("DELETE FROM app_settings")

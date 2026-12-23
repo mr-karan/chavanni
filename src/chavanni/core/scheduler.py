@@ -67,6 +67,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="0 6 15 * *",
     ),
     ScheduledJobSpec(
+        job_name="sync-corporate-actions",
+        slug="sync_corporate_actions",
+        label="Corporate-action data (NSE & BSE)",
+        description="Daily exchange corporate actions (NSE PR) and BSE-only bhavcopy (opt-in)",
+        default_enabled="false",
+        default_cron="15 19 * * 1-5",
+    ),
+    ScheduledJobSpec(
         job_name="backup",
         slug="backup",
         label="Daily database backup",

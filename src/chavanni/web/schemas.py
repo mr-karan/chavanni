@@ -1014,6 +1014,13 @@ class HoldingDetailResponse(BaseModel):
             "The 31-Jan-2018 value is then used only for sales before it."
         ),
     )
+    reconcile_corporate_action_hint: str | None = Field(
+        default=None,
+        description=(
+            "Read-only clean-ratio hint when a statement unit mismatch matches a split, bonus, "
+            "or consolidation ratio."
+        ),
+    )
 
 
 class Fmv2018Request(BaseModel):
@@ -1081,6 +1088,7 @@ class ReconcileRowDto(BaseModel):
     breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
     note: str = Field(default="", description="Why a row can't be compared, or how mixed dates were compared.")
     transcribed_by_agent: bool = False
+    corporate_action_hint: str | None = None
     quality: QualityDto
 
 
@@ -2910,6 +2918,8 @@ class ReviewSourceDto(BaseModel):
     producer_label: str | None = None
     submitted_at: str | None = None
     evidence: list[ReviewEvidenceDto] = Field(default_factory=list)
+    inferred_from_prices: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ReviewOptionDto(BaseModel):
@@ -2918,6 +2928,8 @@ class ReviewOptionDto(BaseModel):
     operations: list[dict[str, Any]] = Field(default_factory=list)
     evidence: list[ReviewEvidenceDto] = Field(default_factory=list)
     producer_label: str | None = None
+    inferred_from_prices: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ReviewItemSummaryDto(BaseModel):
@@ -2933,6 +2945,10 @@ class ReviewItemSummaryDto(BaseModel):
     transcribed_by_agent: bool = False
     out_of_scope_pan: bool = False
     option_count: int = 0
+    inferred_from_prices: bool = False
+    needs_details: bool = False
+    proposal_warnings: list[str] = Field(default_factory=list)
+    target_instrument_id: int | None = None
     applied_result: dict[str, Any] | None = None
     error: str | None = None
     created_at: str
@@ -3045,6 +3061,8 @@ class ReviewAccountImpactDto(BaseModel):
 class ReviewChangeSetPreviewDto(BaseModel):
     as_of: str
     can_apply: bool
+    needs_details: bool = False
+    target_instrument_id: int | None = None
     blocking_errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     operations: list[ReviewChangeSetOpEffectDto] = Field(default_factory=list)
@@ -3456,6 +3474,52 @@ class IgnoredInstrumentDto(BaseModel):
     ignored_at: str
 
 
+class CorporateActionCoverageDto(BaseModel):
+    total_shares_checked: int = 0
+    held_equity_count: int = 0
+    nse_official_count: int = 0
+    bse_price_only_count: int = 0
+    uncovered_count: int = 0
+    checked_through: str | None = None
+    nse_membership_date: str | None = None
+    sync_enabled: bool = False
+    proposer_enabled: bool = True
+    summary_text: str = ""
+
+
+class CorporateActionBackfillRequest(BaseModel):
+    start_date: str = Field(description="Start date (YYYY-MM-DD, inclusive).")
+    end_date: str = Field(description="End date (YYYY-MM-DD, inclusive).")
+
+
+class CorporateActionFeedRowDto(BaseModel):
+    id: int
+    source: str
+    exchange: str
+    trade_date: str
+    ex_date: str
+    record_date: str | None = None
+    symbol: str
+    series: str
+    scrip_code: str | None = None
+    isin: str | None = None
+    new_isin: str | None = None
+    raw_purpose: str
+    event_category: str
+    prev_close: str | None = None
+    close_price: str | None = None
+    source_file: str
+    source_url: str
+    fetched_at: str
+
+
+class CorporateActionFeedResponse(BaseModel):
+    rows: list[CorporateActionFeedRowDto]
+    total_count: int
+    truncated: bool = False
+    coverage: CorporateActionCoverageDto
+
+
 class SettingsSummaryResponse(BaseModel):
     db_path: str
     schema_version: int
@@ -3473,6 +3537,7 @@ class SettingsSummaryResponse(BaseModel):
     raw_statements_count: int = 0
     raw_statements_size_bytes: int = 0
     second_backup: SecondBackupFolderDto | None = None
+    corporate_action_coverage: CorporateActionCoverageDto | None = None
 
 
 class PreferencesUpdateRequest(BaseModel):

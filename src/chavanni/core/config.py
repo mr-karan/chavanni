@@ -40,6 +40,7 @@ DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "chavanni_csv": 90,
     "amfi_nav": 3,
     "nse_bhavcopy": 4,
+    "corporate_actions": 4,
     "mf_portfolios": 40,
 }
 

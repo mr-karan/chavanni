@@ -966,6 +966,7 @@ def load_ledger(
                      CASE source
                          WHEN 'amfi_nav' THEN 3
                          WHEN 'nse_bhavcopy' THEN 3
+                         WHEN 'bse_bhavcopy' THEN 3
                          WHEN 'protean_nps_nav' THEN 3
                          WHEN 'mfapi_nifty50_tri' THEN 2
                          ELSE 1
@@ -9491,7 +9492,10 @@ def compute_holdings(
                 if prev_pt is not None and prev_pt.price > ZERO:
                     prev_price = prev_pt.price
             elif display_pt.prev_close is not None and display_pt.prev_close > ZERO:
-                prev_price = display_pt.prev_close
+                ex_mult = _ex_date_prev_close_multiplier(ledger, inst_id, display_pt.as_of)
+                prev_price = (
+                    display_pt.prev_close / ex_mult if ex_mult > ZERO else display_pt.prev_close
+                )
             if prev_price is not None:
                 day_chg = (display_pt.price - prev_price) * valued_units
                 day_chg_pct = (display_pt.price - prev_price) / prev_price * HUNDRED
@@ -10296,7 +10300,7 @@ def compute_reconcile(
                 note=(f"{row.note} {note}" if row.note else note),
             )
         adjusted_rows.append(row)
-    rows = adjusted_rows
+    rows = _attach_reconcile_ca_hints(ledger, adjusted_rows)
     rows.sort(
         key=lambda r: (
             0 if r.status == "mismatch" else 1 if r.status == "can't compare" else 2,
@@ -10305,3 +10309,44 @@ def compute_reconcile(
         )
     )
     return rows
+
+
+def _ex_date_prev_close_multiplier(ledger: Ledger, inst_id: int, price_date: date) -> Decimal:
+    """Unit multiplier from approved SPLIT/BONUS actions effective on `price_date`.
+
+    Exchange bhavcopy `prev_close` on an ex-date is published unadjusted (pre-split/pre-bonus).
+    Dividing `prev_close` by this multiplier aligns it with the post-action close price so day
+    change reflects actual market movement rather than the corporate-action ratio.
+    """
+    mult = ONE
+    for ca in ledger.corporate_actions.get(inst_id, ()):
+        if ca.ex_date != price_date:
+            continue
+        if ca.action_kind == "SPLIT" and ca.ratio_den > ZERO and ca.ratio_num > ZERO:
+            mult *= ca.ratio_num / ca.ratio_den
+        elif ca.action_kind == "BONUS" and ca.ratio_den > ZERO and ca.ratio_num > ZERO:
+            mult *= (ca.ratio_num + ca.ratio_den) / ca.ratio_den
+    return mult
+
+
+def _attach_reconcile_ca_hints(ledger: Ledger, rows: list[ReconcileRow]) -> list[ReconcileRow]:
+    """Attach read-only clean-ratio corporate-action hints to mismatched equity/ETF rows."""
+    from chavanni.core.feeds.ca_ratios import format_reconcile_ratio_hint, match_clean_unit_ratio
+
+    out: list[ReconcileRow] = []
+    for row in rows:
+        hint: str | None = None
+        if (
+            row.status == "mismatch"
+            and row.reported_units > ZERO
+            and row.computed_units > ZERO
+        ):
+            inst = ledger.instruments.get(row.instrument_id)
+            if inst is not None and inst.effective_kind in ("equity", "etf"):
+                match = match_clean_unit_ratio(row.reported_units, row.computed_units)
+                if match is not None:
+                    hint = format_reconcile_ratio_hint(
+                        row.reported_units, row.computed_units, match
+                    )
+        out.append(replace(row, corporate_action_hint=hint) if hint else row)
+    return out

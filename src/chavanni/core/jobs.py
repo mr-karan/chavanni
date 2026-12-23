@@ -370,7 +370,32 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
         except Exception as exc:
             out["sync_historical_equity"] = _error_summary(exc)
 
+    from chavanni.core.feeds.corporate_actions_sync import (
+        corporate_actions_sync_enabled,
+        sync_corporate_actions_data,
+    )
+
+    if corporate_actions_sync_enabled(conn):
+        try:
+            out["sync_corporate_actions"] = _call_part(
+                conn, "sync_corporate_actions", lambda: sync_corporate_actions_data(conn)
+            )
+        except Exception as exc:
+            out["sync_corporate_actions"] = _error_summary(exc)
+
     return out
+
+
+def _run_sync_corporate_actions(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
+    from chavanni.core.feeds.corporate_actions_sync import sync_corporate_actions_data
+
+    return sync_corporate_actions_data(conn)
+
+
+def _run_propose_corporate_actions(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
+    from chavanni.core.extensions.corporate_action_proposer import run_corporate_action_proposer
+
+    return run_corporate_action_proposer(conn)
 
 
 JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
@@ -379,6 +404,8 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-historical-nav": lambda conn, _cfg: sync_historical_mf_navs(conn),
     "sync-historical-equity": lambda conn, _cfg: sync_historical_equity_prices(conn),
     "sync-bhavcopy": lambda conn, _cfg: sync_nse_bhavcopy(conn),
+    "sync-corporate-actions": _run_sync_corporate_actions,
+    "propose-corporate-actions": _run_propose_corporate_actions,
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
     "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),
@@ -391,6 +418,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
 FEED_JOBS: dict[str, str] = {
     "sync-nav": "sync_nav",
     "sync-bhavcopy": "sync_bhavcopy",
+    "sync-corporate-actions": "sync_corporate_actions",
     "sync-benchmark": "sync_benchmark",
 }
 
@@ -437,6 +465,10 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
             if not isinstance(part, dict) or "error" in part:
                 continue
             summary = part
+        if isinstance(summary, dict) and (
+            summary.get("skipped") is True or summary.get("backfill") is True
+        ):
+            continue
         data_d: date | None = None
         if isinstance(summary, dict) and "data_date" in summary:
             data_d = _parse_data_date(summary.get("data_date"))
@@ -632,6 +664,87 @@ def run_job(config: Config, job_name: str) -> JobResult:
 
             try:
                 summary = JOBS[job_name](conn, config)
+                finished_at = datetime.now(UTC).isoformat()
+                with write_tx(conn):
+                    conn.execute(
+                        """
+                        UPDATE job_runs
+                        SET status = 'ok', finished_at = ?, summary = ?
+                        WHERE id = ?
+                        """,
+                        (finished_at, json.dumps(summary), run_id),
+                    )
+                return JobResult(job_name=job_name, status="ok", summary=summary)
+            except Exception as exc:
+                if conn.in_transaction:
+                    conn.rollback()
+                finished_at = datetime.now(UTC).isoformat()
+                err_msg = f"{type(exc).__name__}: {exc}"
+                try:
+                    with write_tx(conn):
+                        conn.execute(
+                            """
+                            UPDATE job_runs
+                            SET status = 'failed', finished_at = ?, error = ?
+                            WHERE id = ?
+                            """,
+                            (finished_at, err_msg, run_id),
+                        )
+                except Exception:
+                    pass
+                raise
+        finally:
+            conn.close()
+    finally:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        lock_fh.close()
+
+
+def run_corporate_actions_backfill_job(
+    config: Config,
+    start_date: date,
+    end_date: date,
+    *,
+    delay_seconds: float = 0.0,
+    max_span_days: int | None = 366,
+) -> JobResult:
+    """Run historical NSE corporate-action backfill under `sync-corporate-actions.lock`."""
+    if config.sample_mode:
+        raise RuntimeError(
+            "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
+        )
+    from chavanni.core.feeds.corporate_actions_sync import run_corporate_actions_backfill
+
+    job_name = "sync-corporate-actions"
+    config.ensure_dirs()
+    lock_path: Path = config.locks_dir / f"{job_name}.lock"
+    lock_fh = open_private_lock_file(lock_path, "w")
+    try:
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"Job '{job_name}' is already running.") from exc
+
+        conn = connect_rw(config.db_path)
+        started_at = datetime.now(UTC).isoformat()
+        try:
+            with write_tx(conn):
+                cur = conn.execute(
+                    """
+                    INSERT INTO job_runs (job_name, status, started_at)
+                    VALUES (?, 'running', ?)
+                    """,
+                    (job_name, started_at),
+                )
+                run_id = int(cur.lastrowid)
+            try:
+                summary = run_corporate_actions_backfill(
+                    conn,
+                    start_date,
+                    end_date,
+                    delay_seconds=delay_seconds,
+                    max_span_days=max_span_days,
+                )
                 finished_at = datetime.now(UTC).isoformat()
                 with write_tx(conn):
                     conn.execute(

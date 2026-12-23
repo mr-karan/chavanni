@@ -130,7 +130,7 @@ def sync_historical_equity_prices(
     existing_bhav_dates = {
         (int(r["instrument_id"]), str(r["as_of"]))
         for r in conn.execute(
-            f"SELECT instrument_id, as_of FROM prices WHERE source = 'nse_bhavcopy' "
+            f"SELECT instrument_id, as_of FROM prices WHERE source IN ('nse_bhavcopy', 'bse_bhavcopy') "
             f"AND instrument_id IN ({','.join('?' for _ in held_ids)})",
             tuple(held_ids),
         ).fetchall()

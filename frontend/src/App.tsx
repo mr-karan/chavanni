@@ -170,7 +170,7 @@ const NAV_TABS: readonly NavTab[] = [
   "settings",
 ];
 
-type SettingsSubTab = "family" | "system" | "security" | "mcp";
+type SettingsSubTab = "family" | "system" | "extensions" | "security" | "mcp";
 
 function settingsPathParts(hash: string): {
   tab: SettingsSubTab | null;
@@ -185,7 +185,11 @@ function settingsPathParts(hash: string): {
   const instrument = search.get("instrument") ?? hashQuery?.get("instrument");
   return {
     tab:
-      tabParam === "family" || tabParam === "system" || tabParam === "security" || tabParam === "mcp"
+      tabParam === "family" ||
+      tabParam === "system" ||
+      tabParam === "extensions" ||
+      tabParam === "security" ||
+      tabParam === "mcp"
         ? tabParam
         : null,
     account: account && /^\d+$/.test(account) ? Number(account) : null,
@@ -719,6 +723,7 @@ export const App: React.FC = () => {
       if (
         tabParam === "family" ||
         tabParam === "system" ||
+        tabParam === "extensions" ||
         tabParam === "security" ||
         tabParam === "mcp"
       ) {

@@ -1166,7 +1166,7 @@ def test_nothing_to_check_for_person_bucket_and_after_removal_even_with_sources(
         assert after["summary"]["all_clear"] is False
         assert after["items"] == []
         assert len(after["sources"]) == 1
-        assert after["backup"] is not None and len(after["feeds"]) == 3
+        assert after["backup"] is not None and len(after["feeds"]) == 4
     conn.close()
 
 

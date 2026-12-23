@@ -1088,3 +1088,4 @@ class ReconcileRow:
     breakdown: tuple[ReconcileAccountPart, ...] = ()
     note: str = ""
     transcribed_by_agent: bool = False
+    corporate_action_hint: str | None = None
